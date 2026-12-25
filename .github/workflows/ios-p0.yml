@@ -1,8 +1,14 @@
 name: iPhone P0 unsigned IPA
 on:
   workflow_dispatch:
+    inputs:
+      bridge_run:
+        description: 'Optional earlier run with the same Rust bridge API'
+        type: string
+        default: ''
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: ios-p0
   cancel-in-progress: false
@@ -12,13 +18,15 @@ env:
   RUST_VERSION: "1.75"
 jobs:
   bridge:
+    if: inputs.bridge_run == ''
     uses: ./.github/workflows/bridge.yml
     with:
       use-cache: false
   ios:
     needs: bridge
+    if: ${{ !cancelled() && (needs.bridge.result == 'success' || inputs.bridge_run != '') }}
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - name: Install dependencies
         run: |
@@ -42,6 +50,22 @@ jobs:
             git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
           fi
 
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.bridge_run || github.run_id }}
+
+      - name: Check mobile Swift integration
+        run: |
+          flutter precache --ios
+          engine="$(dirname "$(which flutter)")/cache/artifacts/engine/ios-release/Flutter.xcframework/ios-arm64"
+          sed '/GeneratedPluginRegistrant.h/d' flutter/ios/Runner/Runner-Bridging-Header.h > "$RUNNER_TEMP/Preview.h"
+          xcrun --sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios15.0 \
+            -F "$engine" -I flutter/ios/Runner -import-objc-header "$RUNNER_TEMP/Preview.h" flutter/ios/Runner/MobileSession.swift
+
       - name: Setup vcpkg with Github Actions binary cache
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
@@ -57,12 +81,6 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           targets: aarch64-apple-ios
           components: "rustfmt"
-
-      - name: Restore bridge files
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: bridge-artifact
-          path: ./
 
       - name: Build rustdesk lib
         run: |

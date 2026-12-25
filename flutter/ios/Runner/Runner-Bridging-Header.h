@@ -1,6 +1,10 @@
 #import "GeneratedPluginRegistrant.h"
 
+// cbindgen emits Option<IosFrame> as an opaque struct and Rust char as uint32_t.
+// Hide only that generated prototype; Swift uses the callback ABI below.
+#define ios_preview_set rustdesk_unused_generated_preview
 #import "bridge_generated.h"
+#undef ios_preview_set
 
 #include <stdint.h>
 #include <stddef.h>
