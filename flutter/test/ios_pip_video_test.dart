@@ -1,0 +1,112 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter_hbb/common.dart' show SessionID;
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/mobile/ios_pip_video.dart';
+import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:uuid/uuid.dart';
+
+class _Session extends Fake implements FFI {
+  @override
+  final SessionID sessionId = const Uuid().v4obj();
+  @override
+  bool closed = false;
+  @override
+  late final ffiModel = FfiModel(WeakReference(this));
+}
+
+class _VideoBridge extends Fake implements RustdeskImpl {
+  final calls = <String>[];
+  Completer<void>? hold;
+
+  @override
+  Future<void> sessionSwitchDisplay({
+    required bool isDesktop,
+    required SessionID sessionId,
+    required Int32List value,
+    dynamic hint,
+  }) async {
+    expect(isDesktop, isFalse);
+    calls.add('subscribe $value');
+    if (hold != null) await hold!.future;
+  }
+
+  @override
+  Future<void> sessionRefresh({
+    required SessionID sessionId,
+    required int display,
+    dynamic hint,
+  }) async {
+    calls.add('refresh $display');
+  }
+}
+
+void main() {
+  late _Session session;
+  late _VideoBridge bridge;
+  late IosPipVideo video;
+  setUp(() {
+    bridge = _VideoBridge();
+    platformFFI.setBindingForTesting(bridge);
+    session = _Session();
+    session.ffiModel.waitForFirstImage.value = false;
+    session.ffiModel.pi
+      ..isSupportMultiUiSession = true
+      ..displays.addAll([Display(), Display()])
+      ..currentDisplay = 1;
+    video = IosPipVideo();
+  });
+
+  test('only a background dismissal drops the video subscription', () async {
+    await video.setHidden(session, false);
+    expect(bridge.calls, isEmpty);
+    await video.setHidden(session, true);
+    await video.setHidden(session, true);
+    expect(session.ffiModel.pi.currentDisplay, 1);
+    expect(bridge.calls, ['subscribe []']);
+    await video.setHidden(session, false);
+    await video.setHidden(session, false);
+    expect(bridge.calls, ['subscribe []', 'subscribe [1]', 'refresh 1']);
+  });
+
+  test('rapid foreground waits for a pending pause and restores live displays',
+      () async {
+    bridge.hold = Completer<void>();
+    final pause = video.setHidden(session, true);
+    await Future<void>.delayed(Duration.zero);
+    session.ffiModel.pi.currentDisplay = kAllDisplayValue;
+    final resume = video.setHidden(session, false);
+    expect(bridge.calls, ['subscribe []']);
+    bridge.hold!.complete();
+    await Future.wait([pause, resume]);
+    expect(bridge.calls,
+        ['subscribe []', 'subscribe [0, 1]', 'refresh 0', 'refresh 1']);
+  });
+
+  test('reconnect invalidates queued work even when the mobile ID is reused',
+      () async {
+    final oldToken = video.token;
+    final pause = video.setHidden(session, true);
+    video.reset();
+    await pause;
+    expect(video.token, isNot(oldToken));
+    await video.setHidden(session, false);
+    expect(bridge.calls, isEmpty);
+    await video.setHidden(session, true);
+    session.closed = true;
+    await video.setHidden(session, false);
+    expect(bridge.calls, ['subscribe []']);
+  });
+
+  test('older peers keep streaming and only need a refresh', () async {
+    session.ffiModel.pi.isSupportMultiUiSession = false;
+    await video.setHidden(session, true);
+    expect(bridge.calls, isEmpty);
+    await video.setHidden(session, false);
+    expect(bridge.calls, ['refresh 1']);
+  });
+}

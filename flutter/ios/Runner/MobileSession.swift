@@ -131,6 +131,9 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   private var startTimeout: DispatchWorkItem?
   private var paused = false
   private var wasBackgrounded = false
+  private var restoringUI = false
+  private var suppressAutoPip = false
+  private var pipToken = 0
   private var session = ""
   private var auto = false
   private let audio = AVAudioSession.sharedInstance()
@@ -150,12 +153,13 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
       guard let self = self else { result(false); return }
       let args = call.arguments as? [String: Any]
       let id = args?["session"] as? String ?? ""
+      let token = args?["token"] as? Int ?? 0
       switch call.method {
       case "configurePip", "startPip":
         guard !id.isEmpty, AVPictureInPictureController.isPictureInPictureSupported()
           else { result(false); return }
         do {
-          try self.configure(id, automatic: args?["auto"] as? Bool ?? false)
+          try self.configure(id, token: token, automatic: args?["auto"] as? Bool ?? false)
           if call.method == "startPip" { self.startWhenReady() }
           result(true)
         } catch {
@@ -163,9 +167,17 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
           result(FlutterError(code: "pip", message: "当前无法启动画中画", details: nil))
         }
       case "endPip":
-        if self.session == id { self.closePreview() }
+        if self.session == id && self.pipToken == token { self.closePreview() }
         result(true)
-      case "listen": self.listen(result)
+      case "listen": self.listen(result, liveID: call.arguments as? Int)
+      case "finishListening":
+        // Let the recognizer finalize the last words before cancelling the task.
+        guard let engine = self.engine, let request = self.request else { result(false); return }
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        request.endAudio()
+        self.request = nil
+        result(true)
       case "stopListening": self.stopListening(); result(nil)
       default: result(FlutterMethodNotImplemented)
       }
@@ -187,17 +199,23 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   @objc private func foreground() {
     guard wasBackgrounded else { return }
     wasBackgrounded = false
+    let wasHidden = suppressAutoPip
+    suppressAutoPip = false
     guard let controller = preview else { return }
+    if wasHidden {
+      controller.canStartPictureInPictureAutomaticallyFromInline = auto
+      DesktopFrames.shared.setMode(.inline)
+    }
     if controller.isPictureInPictureActive {
       controller.stopPictureInPicture()
-    } else {
+    } else if !wasHidden {
       refreshFrame()
     }
   }
 
   private func refreshFrame() {
-    guard !session.isEmpty, !paused else { return }
-    pipEvents?.invokeMethod("pipRefresh", arguments: session)
+    guard !session.isEmpty, !paused, !suppressAutoPip else { return }
+    pipEvents?.invokeMethod("pipRefresh", arguments: pipToken)
   }
 
   private func updateAudio() throws {
@@ -211,11 +229,12 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
     if engine != nil || preview != nil { try audio.setActive(true) }
   }
 
-  private func configure(_ id: String, automatic: Bool) throws {
+  private func configure(_ id: String, token: Int, automatic: Bool) throws {
     guard let window = host?.view.window else { throw NSError(domain: "PiP", code: 1) }
-    if session != id || preview == nil || videoView?.window !== window {
+    if session != id || pipToken != token || preview == nil || videoView?.window !== window {
       closePreview()
       session = id
+      pipToken = token
       let view = DesktopVideoView(frame: window.bounds)
       view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       view.isUserInteractionEnabled = false
@@ -234,7 +253,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
       try updateAudio()
     }
     auto = automatic
-    preview?.canStartPictureInPictureAutomaticallyFromInline = automatic
+    preview?.canStartPictureInPictureAutomaticallyFromInline = automatic && !suppressAutoPip
     preview?.invalidatePlaybackState()
   }
 
@@ -268,7 +287,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
     cancelStart()
     paused = false
     DesktopFrames.shared.setMode(.inline)
-    pipEvents?.invokeMethod("pipFailed", arguments: session)
+    pipEvents?.invokeMethod("pipFailed", arguments: pipToken)
     if !auto { closePreview() }
   }
 
@@ -285,6 +304,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
     videoView?.removeFromSuperview()
     videoView = nil
     paused = false
+    restoringUI = false
     auto = false
     session = ""
     do { try updateAudio() } catch { NSLog("PiP audio restore failed: %@", error.localizedDescription) }
@@ -306,9 +326,18 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
     guard preview === controller else { return }
     cancelStart()
     paused = false
-    DesktopFrames.shared.setMode(.inline)
+    // AVKit reports a stop for both dismissal and return to the app.
+    let hidden = !restoringUI && UIApplication.shared.applicationState == .background
+    restoringUI = false
+    DesktopFrames.shared.setMode(hidden ? .paused : .inline)
     controller.invalidatePlaybackState()
-    if UIApplication.shared.applicationState != .background { refreshFrame() }
+    if hidden {
+      suppressAutoPip = true
+      controller.canStartPictureInPictureAutomaticallyFromInline = false
+      pipEvents?.invokeMethod("pipHidden", arguments: pipToken)
+    } else {
+      refreshFrame()
+    }
     if !auto { closePreview() }
   }
   func pictureInPictureController(_ controller: AVPictureInPictureController,
@@ -319,10 +348,12 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   }
   func pictureInPictureController(_ controller: AVPictureInPictureController,
     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
-    completionHandler(preview === controller && host?.view.window != nil)
+    guard preview === controller else { completionHandler(false); return }
+    restoringUI = host?.view.window != nil
+    completionHandler(restoringUI)
   }
   func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
-    guard preview === controller else { return }
+    guard preview === controller, !suppressAutoPip else { return }
     paused = !playing
     DesktopFrames.shared.setMode(playing ? .live : .paused)
     if playing { refreshFrame() }
@@ -338,7 +369,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval skipInterval: CMTime,
     completion: @escaping () -> Void) { completion() }
 
-  private func listen(_ reply: @escaping FlutterResult) {
+  private func listen(_ reply: @escaping FlutterResult, liveID: Int?) {
     stopListening()
     let token = attempt
     SFSpeechRecognizer.requestAuthorization { status in
@@ -371,11 +402,20 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
                 DispatchQueue.main.async {
                   guard token == self.attempt else { return }
                   if let result = result {
-                    self.channel?.invokeMethod("partial", arguments: result.bestTranscription.formattedString)
+                    let text = result.bestTranscription.formattedString
+                    if let id = liveID {
+                      self.channel?.invokeMethod("livePartial", arguments: ["id": id, "text": text])
+                    } else {
+                      self.channel?.invokeMethod("partial", arguments: text)
+                    }
                   }
                   if error != nil || result?.isFinal == true {
                     self.stopListening()
-                    self.channel?.invokeMethod("finished", arguments: error != nil)
+                    if let id = liveID {
+                      self.channel?.invokeMethod("liveFinished", arguments: ["id": id, "error": error != nil])
+                    } else {
+                      self.channel?.invokeMethod("finished", arguments: error != nil)
+                    }
                   }
                 }
               }

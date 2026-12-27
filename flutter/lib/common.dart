@@ -370,7 +370,23 @@ class MyTheme {
     }),
   );
 
+  // Use a named CJK fallback in both themes. Keep the system Latin font and
+  // avoid relying on changing implicit fallback choices across iOS keyboards.
+  static List<String>? get _iosChineseFonts {
+    if (!isIOS) return null;
+    final locale = WidgetsBinding.instance.platformDispatcher.locale;
+    if (locale.languageCode != 'zh') return null;
+    if (locale.countryCode == 'HK' || locale.countryCode == 'MO') {
+      return const ['PingFang HK', 'PingFang TC'];
+    }
+    if (locale.scriptCode == 'Hant' || locale.countryCode == 'TW') {
+      return const ['PingFang TC', 'PingFang SC'];
+    }
+    return const ['PingFang SC', 'PingFang TC'];
+  }
+
   static ThemeData lightTheme = ThemeData(
+    fontFamilyFallback: _iosChineseFonts,
     // https://stackoverflow.com/questions/77537315/after-upgrading-to-flutter-3-16-the-app-bar-background-color-button-size-and
     useMaterial3: false,
     brightness: Brightness.light,
@@ -470,6 +486,7 @@ class MyTheme {
     ],
   );
   static ThemeData darkTheme = ThemeData(
+    fontFamilyFallback: _iosChineseFonts,
     useMaterial3: false,
     brightness: Brightness.dark,
     hoverColor: Color.fromARGB(255, 45, 46, 53),
@@ -2631,6 +2648,9 @@ connect(BuildContext context, String id,
     bool? isSharedPassword,
     String loginMethod = ''}) async {
   if (id == '') return;
+  // Resign the ID/search editor before rewriting its value or pushing the
+  // session route. Otherwise iOS can keep the home keyboard over the session.
+  if (isIOS) FocusManager.instance.primaryFocus?.unfocus();
   if (!isDesktop || desktopType == DesktopType.main) {
     try {
       if (Get.isRegistered<IDTextEditingController>()) {

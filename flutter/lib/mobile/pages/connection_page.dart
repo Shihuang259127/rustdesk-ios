@@ -64,7 +64,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
   @override
   void initState() {
     super.initState();
-    _allPeersLoader.init(setState);
+    if (!iosLayout) _allPeersLoader.init(setState);
     _idFocusNode.addListener(onFocusChanged);
     if (_idController.text.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -127,7 +127,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
   void onFocusChanged() {
     _idEmpty.value = _idEditingController.text.isEmpty;
     if (_idFocusNode.hasFocus) {
-      if (_allPeersLoader.needLoad) {
+      if (!iosLayout && _allPeersLoader.needLoad) {
         _allPeersLoader.getAllPeers();
       }
 
@@ -171,7 +171,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
   Widget _buildRemoteIDTextField() {
     final field = RawAutocomplete<Peer>(
       optionsBuilder: (TextEditingValue textEditingValue) {
-        if (textEditingValue.text == '') {
+        // On iOS the device cards below the field already provide this list.
+        if (iosLayout || textEditingValue.text == '') {
           _autocompleteOpts = const Iterable<Peer>.empty();
         } else if (_allPeersLoader.peers.isEmpty &&
             !_allPeersLoader.isPeersLoaded) {
@@ -219,8 +220,13 @@ class _ConnectionPageState extends State<ConnectionPage> {
           TextEditingController fieldTextEditingController,
           FocusNode fieldFocusNode,
           VoidCallback onFieldSubmitted) {
-        updateTextAndPreserveSelection(
-            fieldTextEditingController, _idController.text);
+        // An iOS rotation can rebuild this field behind the remote page.
+        // Reassigning the same text would reset its selection during build.
+        if (!iosLayout ||
+            fieldTextEditingController.text != _idController.text) {
+          updateTextAndPreserveSelection(
+              fieldTextEditingController, _idController.text);
+        }
         return AutoSizeTextField(
           controller: fieldTextEditingController,
           focusNode: fieldFocusNode,
@@ -433,7 +439,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
     _uniLinksSubscription?.cancel();
     _idController.dispose();
     _idFocusNode.removeListener(onFocusChanged);
-    _allPeersLoader.clear();
+    if (!iosLayout) _allPeersLoader.clear();
     _idFocusNode.dispose();
     _idEditingController.dispose();
     if (Get.isRegistered<IDTextEditingController>()) {

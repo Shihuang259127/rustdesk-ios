@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
@@ -92,6 +93,7 @@ class _RawTouchGestureDetectorRegionState
   int _cacheLongPressPositionTs = 0;
   double _mouseScrollIntegral = 0; // mouse scroll speed controller
   double _scale = 1;
+  Offset? _pendingScroll = Offset.zero;
 
   // Workaround tap down event when two fingers are used to scale(mobile)
   TapDownDetails? _lastTapDownDetails;
@@ -117,6 +119,11 @@ class _RawTouchGestureDetectorRegionState
   bool get handleTouch => (isDesktop || isWebDesktop) || ffiModel.touchMode;
   SessionID get sessionId => ffi.sessionId;
   bool get canvasLocked => isMobile && ffi.canvasModel.locked;
+  bool get _lockedTrackpad =>
+      canvasLocked &&
+      defaultTargetPlatform == TargetPlatform.iOS &&
+      !widget.isCamera &&
+      !ffiModel.isPeerAndroid;
 
   @override
   Widget build(BuildContext context) {
@@ -474,7 +481,31 @@ class _RawTouchGestureDetectorRegionState
       return;
     }
 
-    if (canvasLocked) return;
+    if (canvasLocked) {
+      // The recognizer keeps its last state briefly after a finger lifts.
+      // A trailing one-finger move must not scroll the remote page.
+      if (!_lockedTrackpad ||
+          d.pointerCount != 2 ||
+          ffi.cursorModel
+              .shouldBlock(d.localFocalPoint.dx, d.localFocalPoint.dy)) {
+        return;
+      }
+      var delta = d.focalPointDelta;
+      if (delta == Offset.zero) return;
+      // Flutter reports the fingers separately. During a pinch the midpoint
+      // jitters in opposite directions, so wait for consistent motion first.
+      final pending = _pendingScroll;
+      if (pending != null) {
+        if (pending.dx * delta.dx + pending.dy * delta.dy <= 0) {
+          _pendingScroll = delta;
+          return;
+        }
+        delta += pending;
+        _pendingScroll = null;
+      }
+      inputModel.scrollLockedCanvas(delta);
+      return;
+    }
 
     if ((isDesktop || isWebDesktop)) {
       final scale = ((d.scale - _scale) * 1000).toInt();
@@ -501,6 +532,8 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    _pendingScroll = Offset.zero;
+    if (_lockedTrackpad && !_touchModePanStarted && !_holdDragPressed) return;
     if ((isDesktop || isWebDesktop)) {
       if (widget.isCamera) return;
       await bind.sessionSendPointer(

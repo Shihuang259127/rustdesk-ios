@@ -1467,6 +1467,23 @@ class InputModel {
     await sendMouse('up', button);
   }
 
+  // Touch motion uses the peer's high-resolution trackpad units. Keep it
+  // separate from physical trackpad fling and pinch state.
+  void scrollLockedCanvas(Offset delta) {
+    if (!keyboardPerm || isViewOnly || isViewCamera) return;
+    final movement = _filterTrackpadDeltaAxis(delta * _trackpadSpeedInner);
+    final factor =
+        peerPlatform == kPeerPlatformLinux ? _trackpadAdjustPeerLinux : 1.0;
+    _trackpadScrollUnsent += movement * factor;
+    final x = _trackpadScrollUnsent.dx.truncate();
+    final y = _trackpadScrollUnsent.dy.truncate();
+    if (x == 0 && y == 0) return;
+    _trackpadScrollUnsent -= Offset(x.toDouble(), y.toDouble());
+    bind.sessionSendMouse(
+        sessionId: sessionId,
+        msg: '{"type": "trackpad", "x": "$x", "y": "$y"}');
+  }
+
   /// Send scroll event with scroll distance [y].
   Future<void> scroll(int y) async {
     if (isViewCamera) return;

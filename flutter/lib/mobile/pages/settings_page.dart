@@ -786,6 +786,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             }),
       if (!disabledSettings && !_hideNetwork && !_hideWebSocket)
         SettingsTile.switchTile(
+          leading: iosLayout ? _icon(Icons.sync_alt_rounded) : null,
           title: Text(translate('Use WebSocket')),
           initialValue: _allowWebSocket,
           onToggle: isOptionFixed(kOptionAllowWebSocket)
@@ -801,6 +802,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         ),
       if (!_isUsingPublicServer)
         SettingsTile.switchTile(
+          leading: iosLayout ? _icon(Icons.lock_open_outlined) : null,
           title: Text(translate('Allow insecure TLS fallback')),
           initialValue: _allowInsecureTlsFallback,
           onToggle: isOptionFixed(kOptionAllowInsecureTLSFallback)
@@ -916,8 +918,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
           },
         ),
     ];
-    Widget shortcutState() =>
-        Text(translate(ShortcutModel.isEnabled() ? 'On' : 'Off'));
+    String shortcutState() =>
+        translate(ShortcutModel.isEnabled() ? 'On' : 'Off');
     final session = <AbstractSettingsTile>[
       if (iosLayout && !incomingOnly && !disabledSettings)
         SettingsTile.switchTile(
@@ -937,31 +939,46 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             if (mounted) setState(() {});
           },
         ),
+      if (iosLayout && !incomingOnly && !disabledSettings)
+        SettingsTile.switchTile(
+          leading: _icon(Icons.mic_none_rounded),
+          title: Text(Localizations.localeOf(context).languageCode == 'zh'
+              ? '实时听写'
+              : 'Live dictation'),
+          description: Text(Localizations.localeOf(context).languageCode == 'zh'
+              ? '边说边输入到电脑。关闭后，先预览再发送。'
+              : 'Type as you speak. Turn off to review before sending.'),
+          initialValue: SessionActions(
+                  bind.mainGetLocalOption(key: SessionActions.option))
+              .liveDictation,
+          onToggle: (value) async {
+            final actions = SessionActions(
+                bind.mainGetLocalOption(key: SessionActions.option))
+              ..liveDictation = value;
+            await bind.mainSetLocalOption(
+                key: SessionActions.option, value: actions.encode());
+            if (mounted) setState(() {});
+          },
+        ),
       if (!disabledSettings)
         SettingsTile.navigation(
           leading: _icon(Icons.keyboard_outlined),
           title: Text(translate('Keyboard shortcuts')),
-          description: iosLayout ? null : shortcutState(),
+          description: iosLayout ? null : Text(shortcutState()),
           trailing: iosLayout
-              ? Row(mainAxisSize: MainAxisSize.min, children: [
-                  DefaultTextStyle(
-                      style: Theme.of(context).textTheme.bodySmall!,
-                      child: shortcutState()),
-                  const Icon(Icons.chevron_right, color: Colors.grey),
-                ])
+              ? _iosSettingValue(context, shortcutState())
               : const Icon(Icons.arrow_forward_ios),
           onPressed: (context) {
-            Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => const MobileKeyboardShortcutsPage(),
-                )).then((_) {
+            Navigator.push(context,
+                    _settingsRoute((_) => const MobileKeyboardShortcutsPage()))
+                .then((_) {
               if (mounted) setState(() {});
             });
           },
         ),
       if (!bind.isDisableAccount())
         SettingsTile.switchTile(
+          leading: iosLayout ? _icon(Icons.edit_note_rounded) : null,
           title: Text(translate('note-at-conn-end-tip')),
           initialValue: _allowAskForNoteAtEndOfConnection,
           onToggle: (v) async {
@@ -980,6 +997,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         ),
       if (!incomingOnly)
         SettingsTile.switchTile(
+          leading: iosLayout ? _icon(Icons.wb_sunny_outlined) : null,
           title: Text(translate('keep-awake-during-outgoing-sessions-label')),
           initialValue: _preventSleepWhileConnected,
           onToggle: (v) async {
@@ -992,7 +1010,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         ),
     ];
     final about = SettingsSection(
-      title: Text(translate("About")),
+      title: iosLayout ? null : Text(translate("About")),
       tiles: [
         SettingsTile(
             onPressed: (context) async {
@@ -1040,17 +1058,16 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
       ],
     );
     if (widget._detail == _SettingsDetail.p2p) {
-      return _iosList(context, [SettingsSection(tiles: p2p)]);
+      return _settingsList(context, [SettingsSection(tiles: p2p)]);
     }
     if (widget._detail == _SettingsDetail.about) {
-      return _iosList(context, [about]);
+      return _settingsList(context, [about]);
     }
     final sections = <AbstractSettingsSection>[
-      if (iosLayout) _themeSection(),
       if (!iosLayout || bind.isCustomClient()) customClientSection,
       if (!bind.isDisableAccount())
         SettingsSection(
-          title: Text(translate('Account')),
+          title: iosLayout ? null : Text(translate('Account')),
           tiles: [
             SettingsTile(
               title: Obx(() => Text(gFFI.userModel.userName.value.isEmpty
@@ -1059,13 +1076,16 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               leading: Obx(() {
                 final avatar = bind.mainResolveAvatarUrl(
                     avatar: gFFI.userModel.avatar.value);
+                final fallback = iosLayout
+                    ? const Icon(Icons.person_outline_rounded, size: 22)
+                    : const Icon(Icons.person);
                 return buildAvatarWidget(
                       avatar: avatar,
-                      size: 28,
+                      size: iosLayout ? 22 : 28,
                       borderRadius: null,
-                      fallback: Icon(Icons.person),
+                      fallback: fallback,
                     ) ??
-                    Icon(Icons.person);
+                    fallback;
               }),
               onPressed: (context) {
                 if (gFFI.userModel.userName.value.isEmpty) {
@@ -1092,6 +1112,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 ...session,
               ]),
         SettingsSection(title: Text(translate('General')), tiles: [
+          _themeTile(),
           ...general,
           _detailTile(
               translate('About'), Icons.info_outline, _SettingsDetail.about),
@@ -1196,54 +1217,60 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         ),
       if (!iosLayout) about,
     ];
-    return iosLayout
-        ? _iosList(context, sections)
-        : SettingsList(sections: sections);
+    return _settingsList(context, sections);
   }
 
-  SettingsSection _themeSection() {
+  SettingsTile _themeTile() {
     final zh = Localizations.localeOf(context).languageCode == 'zh';
     final mode = MyTheme.getThemeModePreference();
     final fixed = isOptionFixed(kCommConfKeyTheme);
-    return SettingsSection(
+    final labels = {
+      ThemeMode.system: translate('Follow System'),
+      ThemeMode.light: zh ? '白色' : translate('Light'),
+      ThemeMode.dark: zh ? '深色' : translate('Dark'),
+    };
+    return SettingsTile(
+      leading: _icon(Icons.brightness_6_outlined),
       title: Text(zh ? '主题模式' : translate('Theme')),
-      tiles: [
-        CustomSettingsTile(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-            child: SessionSegments(
-              labels: [
-                translate('Follow System'),
-                zh ? '白色' : translate('Light'),
-                zh ? '深色' : translate('Dark'),
-              ],
-              selected: mode.index,
-              onChange: fixed
-                  ? null
-                  : (index) async {
-                      final next = ThemeMode.values[index];
-                      if (next == mode) return;
-                      await MyTheme.changeDarkMode(next);
-                      if (mounted) setState(() {});
-                    },
-            ),
-          ),
-        )
-      ],
+      enabled: !fixed,
+      trailing: _iosSettingValue(context, labels[mode]!, enabled: !fixed),
+      onPressed: fixed
+          ? null
+          : (ctx) async {
+              final next = await showModalBottomSheet<ThemeMode>(
+                context: ctx,
+                backgroundColor: iosCard(ctx),
+                shape: const RoundedRectangleBorder(
+                    borderRadius:
+                        BorderRadius.vertical(top: Radius.circular(20))),
+                builder: (sheet) => SafeArea(
+                  top: false,
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    children: [
+                      for (final item in labels.entries)
+                        ListTile(
+                          title: Text(item.value),
+                          selected: item.key == mode,
+                          selectedColor: iosInk(sheet),
+                          trailing: item.key == mode
+                              ? const Icon(Icons.check_rounded)
+                              : null,
+                          onTap: () => Navigator.pop(sheet, item.key),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+              if (!mounted || next == null || next == mode) return;
+              await MyTheme.changeDarkMode(next);
+              if (mounted) setState(() {});
+            },
     );
   }
 
-  Widget _icon(IconData icon) {
-    if (!iosLayout) return Icon(icon);
-    final accent = iosAccent(context);
-    return DecoratedBox(
-        decoration: BoxDecoration(
-            color: accent.withOpacity(.1),
-            borderRadius: BorderRadius.circular(8)),
-        child: Padding(
-            padding: const EdgeInsets.all(5),
-            child: Icon(icon, color: accent, size: 18)));
-  }
+  Widget _icon(IconData icon) => iosLayout ? Icon(icon, size: 22) : Icon(icon);
 
   SettingsTile _detailTile(
       String label, IconData icon, _SettingsDetail detail) {
@@ -1253,35 +1280,13 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
       title: Text(label),
       onPressed: (context) => Navigator.push(
           context,
-          MaterialPageRoute(
-              builder: (ctx) => Scaffold(
-                  backgroundColor: iosPaper(ctx),
-                  appBar: AppBar(
-                      backgroundColor: iosPaper(ctx),
-                      elevation: 0,
-                      foregroundColor: iosInk(ctx),
-                      title: Text(label),
-                      centerTitle: true),
-                  body: SafeArea(
-                      child: ChangeNotifierProvider.value(
-                          value: gFFI.ffiModel,
-                          child: SettingsPage._section(detail)))))),
+          _settingsRoute((_) => Scaffold(
+              appBar: AppBar(title: Text(label)),
+              body: SafeArea(
+                  child: ChangeNotifierProvider.value(
+                      value: gFFI.ffiModel,
+                      child: SettingsPage._section(detail)))))),
     );
-  }
-
-  Widget _iosList(
-      BuildContext context, List<AbstractSettingsSection> sections) {
-    final theme = SettingsThemeData(
-        settingsListBackground: iosPaper(context),
-        settingsSectionBackground: iosCard(context),
-        leadingIconsColor: iosAccent(context),
-        titleTextColor: iosSecondary(context),
-        settingsTileTextColor: iosInk(context));
-    return SettingsList(
-        platform: DevicePlatform.iOS,
-        sections: sections,
-        lightTheme: theme,
-        darkTheme: theme);
   }
 
   Future<bool> canStartOnBoot() async {
@@ -1306,13 +1311,82 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 ? const Icon(Icons.chevron_right, color: Colors.grey)
                 : const Icon(Icons.arrow_forward_ios),
             onPressed: (context) {
-              Navigator.push(context, MaterialPageRoute(builder: (context) {
-                return _DisplayPage();
-              }));
+              Navigator.push(
+                  context, _settingsRoute((_) => const _DisplayPage()));
             })
       ],
     );
   }
+}
+
+Widget _iosSettingValue(BuildContext context, String value,
+        {bool enabled = true}) =>
+    Row(mainAxisSize: MainAxisSize.min, children: [
+      ConstrainedBox(
+        constraints:
+            BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .4),
+        child: Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: iosSecondary(context), fontSize: 15),
+        ),
+      ),
+      if (enabled) const Icon(Icons.chevron_right, color: Colors.grey),
+    ]);
+
+MaterialPageRoute<void> _settingsRoute(WidgetBuilder builder) =>
+    MaterialPageRoute<void>(builder: (context) {
+      if (!iosLayout) return builder(context);
+      final theme = Theme.of(context);
+      final ink = iosInk(context);
+      return Theme(
+        data: theme.copyWith(
+          scaffoldBackgroundColor: iosPaper(context),
+          hintColor: iosSecondary(context),
+          colorScheme: theme.colorScheme
+              .copyWith(primary: ink, onPrimary: iosCard(context)),
+          appBarTheme: theme.appBarTheme.copyWith(
+            centerTitle: true,
+            elevation: 0,
+            scrolledUnderElevation: 0,
+            backgroundColor: iosPaper(context),
+            foregroundColor: ink,
+            titleTextStyle: TextStyle(
+                color: ink, fontSize: 19, fontWeight: FontWeight.bold),
+          ),
+        ),
+        child: builder(context),
+      );
+    });
+
+Widget _settingsList(
+    BuildContext context, List<AbstractSettingsSection> sections) {
+  if (!iosLayout) return SettingsList(sections: sections);
+  final theme = SettingsThemeData(
+      settingsListBackground: iosPaper(context),
+      settingsSectionBackground: iosCard(context),
+      dividerColor: iosInk(context).withOpacity(.09),
+      leadingIconsColor: iosInk(context),
+      titleTextColor: iosSecondary(context),
+      settingsTileTextColor: iosInk(context));
+  return SettingsList(
+      platform: DevicePlatform.iOS,
+      contentPadding: const EdgeInsets.only(bottom: 16),
+      sections: [
+        for (final section in sections)
+          if (section is SettingsSection)
+            SettingsSection(
+                key: section.key,
+                title: section.title,
+                tiles: section.tiles,
+                margin: EdgeInsetsDirectional.fromSTEB(
+                    16, section == sections.first ? 8 : 16, 16, 0))
+          else
+            section,
+      ],
+      lightTheme: theme,
+      darkTheme: theme);
 }
 
 void showLanguageSettings(OverlayDialogManager dialogManager) async {
@@ -1413,9 +1487,7 @@ class ScanButton extends StatelessWidget {
       onPressed: () {
         Navigator.push(
           context,
-          MaterialPageRoute(
-            builder: (BuildContext context) => ScanPage(),
-          ),
+          _settingsRoute((_) => ScanPage()),
         );
       },
     );
@@ -1452,7 +1524,7 @@ class __DisplayPageState extends State<_DisplayPage> {
         title: Text(translate('Display Settings')),
         centerTitle: true,
       ),
-      body: SettingsList(sections: [
+      body: _settingsList(context, [
         SettingsSection(
           tiles: [
             _getPopupDialogRadioEntry(
@@ -1647,9 +1719,14 @@ SettingsTile _getPopupDialogRadioEntry({
   return SettingsTile(
     title: Text(translate(title)),
     onPressed: asyncSetter == null ? null : (context) => showDialog(),
-    value: Padding(
-      padding: EdgeInsets.symmetric(vertical: 8),
-      child: Obx(() => Text(translate(valueText.value))),
-    ),
+    value: iosLayout
+        ? Builder(
+            builder: (context) => Obx(() => _iosSettingValue(
+                context, translate(valueText.value),
+                enabled: asyncSetter != null)))
+        : Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Obx(() => Text(translate(valueText.value))),
+          ),
   );
 }

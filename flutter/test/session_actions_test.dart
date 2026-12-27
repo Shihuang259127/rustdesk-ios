@@ -34,6 +34,8 @@ void main() {
     }
     expect(Chord.parse('Ctrl + Shift + S')!.modifiers, {'ctrl', 'shift'});
     expect(Chord.parse('Alt + Tab')!.key, 'VK_TAB');
+    expect(Chord.parse('Tab')!.key, 'VK_TAB');
+    expect(Chord.parse('Enter')!.key, 'VK_RETURN');
     expect(Chord.parse('Win + H')!.key, 'h');
   });
   testWidgets('tap, double tap, long press and drag do not trigger each other',
@@ -85,6 +87,9 @@ void main() {
                     })))));
     await t.tap(find.text('open'));
     await t.pumpAndSettle();
+    await t.tap(find.byType(TextField));
+    await t.pump();
+    expect(t.testTextInput.isVisible, isFalse);
     await messenger.handlePlatformMessage(
         remoteChannel.name,
         const StandardMethodCodec()
@@ -95,6 +100,7 @@ void main() {
     expect(sent, isNull);
     await t.tap(find.text('停止听写'));
     await t.pump();
+    expect(t.testTextInput.isVisible, isFalse);
     await t.enterText(find.byType(TextField), '你好，电脑');
     await t.tap(find.text('发送到电脑'));
     await t.pumpAndSettle();
@@ -114,6 +120,7 @@ void main() {
         const MaterialApp(home: Scaffold(body: DictationSheet(ios: true))));
     await t.pumpAndSettle();
     expect(t.widget<TextField>(find.byType(TextField)).readOnly, isFalse);
+    expect(t.testTextInput.isVisible, isFalse);
     expect(find.textContaining('不可用'), findsOneWidget);
     await t.tap(find.text('发送到电脑'));
     await t.pumpAndSettle();

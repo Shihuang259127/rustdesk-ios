@@ -110,18 +110,18 @@ class _ScanPageState extends State<ScanPage> {
 
   Widget _buildImagePickerButton() {
     return IconButton(
-      color: Colors.white,
+      color: isIOS ? null : Colors.white,
       icon: Icon(Icons.image_search),
-      iconSize: 32.0,
+      iconSize: isIOS ? 24.0 : 32.0,
       onPressed: _pickImage,
     );
   }
 
   Widget _buildFlashToggleButton() {
     return IconButton(
-      color: Colors.yellow,
+      color: isIOS ? null : Colors.yellow,
       icon: Icon(Icons.flash_on),
-      iconSize: 32.0,
+      iconSize: isIOS ? 24.0 : 32.0,
       onPressed: () async {
         await controller?.toggleFlash();
       },
@@ -130,9 +130,9 @@ class _ScanPageState extends State<ScanPage> {
 
   Widget _buildCameraSwitchButton() {
     return IconButton(
-      color: Colors.white,
+      color: isIOS ? null : Colors.white,
       icon: Icon(Icons.switch_camera),
-      iconSize: 32.0,
+      iconSize: isIOS ? 24.0 : 32.0,
       onPressed: () async {
         await controller?.flipCamera();
       },

@@ -1,5 +1,9 @@
+import 'dart:async';
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/services.dart';
 import '../../common.dart';
 import 'ios_design.dart';
@@ -295,55 +299,703 @@ class _SessionSegmentsState extends State<SessionSegments> {
   }
 }
 
-class SessionDock extends StatelessWidget {
-  const SessionDock({super.key, required this.actions, this.beforeTap});
-  final VoidCallback? beforeTap;
-  final List<({IconData icon, String label, VoidCallback onTap})> actions;
+class CanvasLockButton extends StatelessWidget {
+  const CanvasLockButton({
+    super.key,
+    required this.label,
+    required this.locked,
+    required this.onPressed,
+  });
+
+  final String label;
+  final bool locked;
+  final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context) => Material(
-      color: iosCard(context),
-      child: SafeArea(
-          top: false,
-          child: Center(
-              heightFactor: 1,
-              child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 580),
-                  child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Row(children: [
-                        for (final action in actions)
-                          Expanded(
-                              child: Tooltip(
-                                  message: action.label,
-                                  child: InkWell(
-                                      borderRadius: BorderRadius.circular(16),
-                                      onTap: () {
-                                        beforeTap?.call();
-                                        action.onTap();
-                                      },
-                                      child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                              vertical: 11, horizontal: 3),
-                                          child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Icon(action.icon,
-                                                    size: 24,
-                                                    color: iosAccent(context)),
-                                                const SizedBox(height: 4),
-                                                FittedBox(
-                                                    fit: BoxFit.scaleDown,
-                                                    child: Text(action.label,
-                                                        maxLines: 1,
-                                                        style: TextStyle(
-                                                            fontWeight:
-                                                                FontWeight.w500,
-                                                            fontSize: 12,
-                                                            color: iosInk(
-                                                                context))))
-                                              ]))))),
-                      ]))))));
+  Widget build(BuildContext context) => SafeArea(
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: Semantics(
+              label: label,
+              button: true,
+              toggled: locked,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onPressed,
+                child: SizedBox.square(
+                  dimension: 48,
+                  child: Center(
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      curve: Curves.easeOut,
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: locked
+                            ? const Color(0xd9ffffff)
+                            : const Color(0x66131820),
+                        border: Border.all(
+                            color: const Color(0x55ffffff), width: .75),
+                        boxShadow: const [
+                          BoxShadow(color: Color(0x26000000), blurRadius: 5),
+                        ],
+                      ),
+                      child: Icon(
+                        locked ? Icons.lock_rounded : Icons.lock_open_rounded,
+                        size: 20,
+                        color: locked
+                            ? const Color(0xff1b2028)
+                            : const Color(0xe6ffffff),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
+typedef DockAction = ({IconData icon, String label, VoidCallback onTap});
+
+class SessionDock extends StatefulWidget {
+  const SessionDock({
+    super.key,
+    required this.actions,
+    this.vertical = false,
+    this.collapsed = false,
+    this.atEnd = false,
+    this.paused = false,
+    this.beforeTap,
+    this.microphone,
+    this.listeningStatus,
+    this.onHold,
+    this.onRelease,
+    this.onHide,
+    this.onShow,
+  }) : assert(actions.length > 0);
+
+  final List<DockAction> actions;
+  final bool vertical, collapsed, atEnd, paused;
+  final DockAction? microphone;
+  final String? listeningStatus;
+  final VoidCallback? beforeTap, onHold, onRelease, onShow;
+  final ValueChanged<bool>? onHide;
+
+  @override
+  State<SessionDock> createState() => _SessionDockState();
+}
+
+class _SessionDockState extends State<SessionDock> {
+  Timer? _idle;
+  bool _current = false;
+  final _touches = <int>{};
+  double _distance = 0;
+
+  bool get vertical => widget.vertical;
+  bool get collapsed => widget.collapsed;
+
+  void _restartIdle() {
+    _idle?.cancel();
+    if (!_current ||
+        collapsed ||
+        widget.paused ||
+        widget.onHide == null ||
+        widget.listeningStatus != null ||
+        _touches.isNotEmpty) return;
+    _idle = Timer(const Duration(seconds: 5), () {
+      widget.onHide?.call(widget.atEnd);
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final current = ModalRoute.isCurrentOf(context) != false &&
+        !MediaQuery.accessibleNavigationOf(context);
+    if (_current != current) {
+      _current = current;
+      _restartIdle();
+    }
+  }
+
+  @override
+  void didUpdateWidget(SessionDock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.collapsed != collapsed ||
+        oldWidget.vertical != vertical ||
+        oldWidget.paused != widget.paused ||
+        oldWidget.listeningStatus != widget.listeningStatus) {
+      _restartIdle();
+    }
+  }
+
+  @override
+  void dispose() {
+    _idle?.cancel();
+    super.dispose();
+  }
+
+  void _release(PointerEvent event) {
+    _touches.remove(event.pointer);
+    _restartIdle();
+  }
+
+  void _start(DragStartDetails _) => _distance = 0;
+  void _move(DragUpdateDetails event) => _distance += event.primaryDelta ?? 0;
+
+  void _end(DragEndDetails event) {
+    final speed = event.primaryVelocity ?? 0;
+    if (_distance.abs() < 12 && speed.abs() < 250) return;
+    final towardEnd = (_distance.abs() < 12 ? speed : _distance) > 0;
+    if (!collapsed) {
+      widget.onHide?.call(towardEnd);
+    } else if (towardEnd != widget.atEnd) {
+      widget.onShow?.call();
+    }
+  }
+
+  static const _diameter = 50.0;
+  static const _thickness = 60.0;
+  int get _count => widget.actions.length + (widget.microphone == null ? 0 : 1);
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    final mic = widget.microphone;
+    final target = collapsed ? 0.0 : 1.0;
+    // Attach the gesture to the whole visible bar, including the microphone.
+    // Transparent space left by the collapsed bar belongs to the canvas.
+    return Listener(
+        onPointerDown: (event) {
+          _touches.add(event.pointer);
+          _idle?.cancel();
+        },
+        onPointerUp: _release,
+        onPointerCancel: _release,
+        child: GestureDetector(
+            onTap: collapsed ? widget.onShow : null,
+            onHorizontalDragStart: vertical ? null : _start,
+            onHorizontalDragUpdate: vertical ? null : _move,
+            onHorizontalDragEnd: vertical ? null : _end,
+            onVerticalDragStart: vertical ? _start : null,
+            onVerticalDragUpdate: vertical ? _move : null,
+            onVerticalDragEnd: vertical ? _end : null,
+            child: SafeArea(
+              top: vertical,
+              left: !vertical,
+              minimum: vertical
+                  ? const EdgeInsets.fromLTRB(0, 8, 8, 8)
+                  : const EdgeInsets.fromLTRB(18, 0, 18, 8),
+              child: Center(
+                widthFactor: vertical ? 1 : null,
+                heightFactor: 1,
+                child: SizedBox(
+                  width: vertical ? _thickness : double.infinity,
+                  height: vertical ? double.infinity : _thickness,
+                  child: LayoutBuilder(builder: (context, box) {
+                    final available = vertical ? box.maxHeight : box.maxWidth;
+                    final desired = vertical
+                        ? 10 + _count * 54.0
+                        : (_count * 84.0).clamp(60.0, 420.0);
+                    final extent = desired.clamp(0.0, available);
+                    return TweenAnimationBuilder<double>(
+                      tween: Tween(end: target),
+                      duration: reduce
+                          ? Duration.zero
+                          : const Duration(milliseconds: 340),
+                      curve: Curves.easeInOutCubicEmphasized,
+                      child: _buttons(context),
+                      builder: (context, value, buttons) {
+                        final open = reduce ? target : value;
+                        final length = _diameter + (extent - _diameter) * open;
+                        final breadth =
+                            _diameter + (_thickness - _diameter) * open;
+                        final start = (available - extent) / 2 * open +
+                            (widget.atEnd ? available - _diameter : 0) *
+                                (1 - open);
+                        final micStart = start + (length - _diameter) / 2;
+                        return Stack(children: [
+                          Positioned(
+                            left: vertical ? (_thickness - breadth) / 2 : start,
+                            bottom: vertical ? null : 0,
+                            top: vertical ? start : null,
+                            width: vertical ? breadth : length,
+                            height: vertical ? length : breadth,
+                            child: _bar(context, extent, open, buttons!),
+                          ),
+                          if (mic != null && open > 0)
+                            Positioned(
+                              left: vertical
+                                  ? (_thickness - _diameter) / 2
+                                  : micStart,
+                              top: vertical ? micStart : null,
+                              bottom:
+                                  vertical ? null : (breadth - _diameter) / 2,
+                              width: _diameter,
+                              height: _diameter,
+                              child: IgnorePointer(
+                                ignoring: collapsed || open < .95,
+                                child: Opacity(
+                                    opacity: open,
+                                    child: Transform.scale(
+                                        scale: open, child: _voice(mic))),
+                              ),
+                            ),
+                        ]);
+                      },
+                    );
+                  }),
+                ),
+              ),
+            )));
+  }
+
+  Widget _bar(
+      BuildContext context, double extent, double open, Widget buttons) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final radius = BorderRadius.circular(32);
+    final show = Localizations.localeOf(context).languageCode == 'zh'
+        ? '展开工具栏'
+        : 'Show toolbar';
+    return DecoratedBox(
+      decoration: BoxDecoration(borderRadius: radius, boxShadow: const [
+        BoxShadow(
+            color: Color(0x21000000), blurRadius: 18, offset: Offset(0, 3))
+      ]),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              border: Border.all(
+                  width: .6,
+                  color: dark ? Colors.white30 : const Color(0x303c3c43)),
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: dark
+                    ? const [Color(0xe52e2e30), Color(0xd91e1e20)]
+                    : const [Color(0xf4ffffff), Color(0xdffafafc)],
+              ),
+            ),
+            child: Stack(children: [
+              if (open > 0)
+                Positioned(
+                  left: widget.atEnd && !vertical ? null : 5,
+                  right: widget.atEnd && !vertical ? 5 : null,
+                  top: widget.atEnd && vertical ? null : 5,
+                  bottom: widget.atEnd && vertical ? 5 : null,
+                  width: (vertical ? _thickness : extent) - 10,
+                  height: (vertical ? extent : _thickness) - 10,
+                  child: IgnorePointer(
+                    ignoring: collapsed || open < .95,
+                    child: Opacity(
+                      opacity: Curves.easeIn.transform(open),
+                      child: buttons,
+                    ),
+                  ),
+                ),
+              if (open < 1)
+                Positioned(
+                  left: widget.atEnd && !vertical ? null : 0,
+                  right: widget.atEnd && !vertical ? 0 : null,
+                  top: widget.atEnd && vertical ? null : 0,
+                  bottom: widget.atEnd && vertical ? 0 : null,
+                  width: _diameter,
+                  height: _diameter,
+                  child: Opacity(
+                    opacity: (1 - open * 2).clamp(0.0, 1.0),
+                    child: Icon(Icons.home_rounded,
+                        size: 25, color: iosInk(context), semanticLabel: show),
+                  ),
+                ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buttons(BuildContext context) => Material(
+        color: Colors.transparent,
+        child: _DockHighlight(
+          vertical: vertical,
+          count: _count,
+          child: Flex(
+            direction: vertical ? Axis.vertical : Axis.horizontal,
+            children: [
+              for (final (index, action) in widget.actions.indexed) ...[
+                if (widget.microphone != null &&
+                    index == widget.actions.length ~/ 2)
+                  const Spacer(),
+                Expanded(
+                  child: Tooltip(
+                    message: action.label,
+                    child: InkWell(
+                      splashFactory: NoSplash.splashFactory,
+                      highlightColor: Colors.transparent,
+                      borderRadius: BorderRadius.circular(26),
+                      onTap: () {
+                        widget.beforeTap?.call();
+                        action.onTap();
+                      },
+                      child: Center(
+                          child: Icon(action.icon,
+                              size: 28, color: iosInk(context))),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+
+  Widget _voice(DockAction mic) {
+    final status = widget.listeningStatus;
+    final color =
+        status != null ? const Color(0xffe33943) : const Color(0xff4496e7);
+    return Semantics(
+      button: true,
+      liveRegion: status != null,
+      value: status,
+      child: Tooltip(
+        message: mic.label,
+        triggerMode: TooltipTriggerMode.manual,
+        child: Listener(
+          onPointerCancel: (_) => widget.onRelease?.call(),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              widget.beforeTap?.call();
+              mic.onTap();
+            },
+            onLongPress: widget.onHold == null
+                ? null
+                : () {
+                    widget.beforeTap?.call();
+                    widget.onHold!();
+                  },
+            onLongPressUp: widget.onRelease,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white38, width: 1),
+                gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color.alphaBlend(Colors.white12, color), color]),
+                boxShadow: [
+                  BoxShadow(
+                      color: color.withOpacity(.20),
+                      blurRadius: 12,
+                      offset: const Offset(0, 3)),
+                  const BoxShadow(color: Colors.black12, blurRadius: 2),
+                ],
+              ),
+              child: Icon(status == null ? mic.icon : Icons.stop_rounded,
+                  color: Colors.white, size: 28),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Paint the touch feedback independently of the buttons. Moving across a
+/// button must never invoke it or steal the Dock's swipe/hold recognizers.
+class _DockHighlight extends StatefulWidget {
+  const _DockHighlight(
+      {required this.vertical, required this.count, required this.child});
+
+  final bool vertical;
+  final int count;
+  final Widget child;
+
+  @override
+  State<_DockHighlight> createState() => _DockHighlightState();
+}
+
+class _DockHighlightState extends State<_DockHighlight>
+    with TickerProviderStateMixin {
+  static const _spring =
+      SpringDescription(mass: 1, stiffness: 490, damping: 34);
+  late final _position = AnimationController.unbounded(vsync: this);
+  late final _stretch = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 135));
+  late final _lift = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 115),
+      reverseDuration: const Duration(milliseconds: 210))
+    ..addStatusListener((status) {
+      if (status == AnimationStatus.completed && _pointer == null) _settle();
+    });
+  int? _pointer;
+
+  void _settle() {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _lift.value = 0;
+    } else {
+      final position = _position.value;
+      _position.animateWith(SpringSimulation(
+          _spring, position, position.roundToDouble(), _position.velocity));
+      _lift.reverse();
+    }
+  }
+
+  @override
+  void didUpdateWidget(_DockHighlight oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.vertical != widget.vertical ||
+        oldWidget.count != widget.count) {
+      _pointer = null;
+      _lift.value = 0;
+      _stretch.value = 0;
+      _position.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _position.dispose();
+    _stretch.dispose();
+    _lift.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    final vertical = widget.vertical;
+    final rtl = !vertical && Directionality.of(context) == TextDirection.rtl;
+    return SizedBox(
+      height: vertical ? null : 50,
+      child: LayoutBuilder(builder: (context, bounds) {
+        final length = vertical ? bounds.maxHeight : bounds.maxWidth;
+        final unit = length / widget.count;
+        final last = widget.count - 1.0;
+        void track(PointerEvent event) {
+          final p = event.localPosition;
+          final axis = vertical
+              ? p.dy
+              : rtl
+                  ? length - p.dx
+                  : p.dx;
+          final index = (axis / unit - .5).clamp(0.0, last);
+          if (event is PointerDownEvent) {
+            _position.value = index.roundToDouble();
+            return;
+          }
+          // Restarting a spring at each pointer sample can leave it on
+          // frame zero during a continuous drag. Track directly until up.
+          final delta = vertical ? event.delta.dy : event.delta.dx;
+          if (delta == 0) return;
+          _position.value = index;
+          if (!reduce) {
+            _stretch.reverse(from: (delta.abs() * 8 / unit).clamp(0.0, 1.0));
+          }
+        }
+
+        void release(PointerEvent event) {
+          if (_pointer != event.pointer) return;
+          _pointer = null;
+          if (_lift.isCompleted || reduce) _settle();
+        }
+
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (event) {
+            if (_pointer != null) return;
+            _pointer = event.pointer;
+            track(event);
+            if (reduce) {
+              _lift.value = 1;
+            } else {
+              _lift.forward();
+            }
+          },
+          onPointerMove: (event) {
+            if (_pointer == event.pointer) track(event);
+          },
+          onPointerUp: release,
+          onPointerCancel: release,
+          child:
+              Stack(fit: StackFit.expand, clipBehavior: Clip.none, children: [
+            IgnorePointer(
+                child: AnimatedBuilder(
+                    animation: Listenable.merge([_position, _lift, _stretch]),
+                    builder: (context, _) {
+                      if (_lift.isDismissed) {
+                        return const SizedBox.shrink();
+                      }
+                      final lift =
+                          reduce ? 0.0 : Curves.easeOut.transform(_lift.value);
+                      final pos = _position.value.clamp(0.0, last);
+                      final stretch = reduce ? 0.0 : _stretch.value * .20;
+                      final along = (unit * (1 + .075 * lift + stretch))
+                          .clamp(0.0, length);
+                      final across =
+                          (vertical ? bounds.maxWidth : bounds.maxHeight) +
+                              7 * lift;
+                      final center = ((rtl ? last - pos : pos) + .5) * unit;
+                      final offset = (center - along / 2)
+                          .clamp(-3.5 * lift, length - along + 3.5 * lift);
+                      final tint = dark
+                          ? Colors.white.withOpacity(.16 * _lift.value)
+                          : Colors.black.withOpacity(.07 * _lift.value);
+                      return Stack(clipBehavior: Clip.none, children: [
+                        Positioned(
+                          left: vertical ? -3.5 * lift : offset,
+                          top: vertical ? offset : -3.5 * lift,
+                          width: vertical ? across : along,
+                          height: vertical ? along : across,
+                          child: DecoratedBox(
+                            key: const ValueKey('dock-highlight'),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(48),
+                              gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    for (final alpha in [.60, .06, .32])
+                                      Color.alphaBlend(
+                                          Colors.white
+                                              .withOpacity(alpha * lift),
+                                          tint),
+                                  ]),
+                              border: Border.all(
+                                  color: Colors.white.withOpacity(.82 * lift),
+                                  width: .9),
+                              boxShadow: lift == 0
+                                  ? null
+                                  : [
+                                      BoxShadow(
+                                          color: Colors.black
+                                              .withOpacity(.15 * lift),
+                                          blurRadius: lift * 10,
+                                          offset: Offset(0, 2 * lift)),
+                                    ],
+                            ),
+                          ),
+                        ),
+                      ]);
+                    })),
+            widget.child,
+          ]),
+        );
+      }),
+    );
+  }
+}
+
+class SessionMorePanel extends StatefulWidget {
+  const SessionMorePanel({
+    super.key,
+    this.mobileActions,
+    this.onDisplay,
+    this.onMouse,
+    required this.controls,
+    required this.tools,
+    required this.autoPip,
+    required this.onPip,
+    required this.onHideToolbar,
+    required this.onDisconnect,
+    required this.onClose,
+  });
+
+  final Widget? mobileActions;
+  final VoidCallback? onDisplay, onMouse;
+  final List<Widget> controls, tools;
+  final bool autoPip;
+  final VoidCallback onPip, onHideToolbar, onDisconnect, onClose;
+
+  @override
+  State<SessionMorePanel> createState() => _SessionMorePanelState();
+}
+
+enum _MorePage { main, controls, tools }
+
+class _SessionMorePanelState extends State<SessionMorePanel> {
+  _MorePage page = _MorePage.main;
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    String title(_MorePage target) => switch (target) {
+          _MorePage.main => translate('More'),
+          _MorePage.controls => translate('Control Actions'),
+          _MorePage.tools => zh ? '会话工具' : 'Session tools',
+        };
+    Widget link(_MorePage target, IconData icon) => ListTile(
+        leading: Icon(icon),
+        title: Text(title(target)),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => setState(() => page = target));
+    final pip = ListTile(
+        leading: const Icon(Icons.picture_in_picture_alt_outlined),
+        title: Text(zh ? '进入小窗' : 'Picture in Picture'),
+        onTap: widget.onPip);
+    return SessionPanel(
+      title: title(page),
+      onClose: widget.onClose,
+      onBack: page == _MorePage.main
+          ? null
+          : () => setState(() => page = _MorePage.main),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        SessionGroup(children: [
+          if (page == _MorePage.controls)
+            ...widget.controls
+          else if (page == _MorePage.tools) ...[
+            ...widget.tools,
+            if (widget.autoPip) pip,
+          ] else ...[
+            if (widget.onDisplay != null)
+              ListTile(
+                  leading: const Icon(Icons.desktop_windows_outlined),
+                  title: Text(translate('Display')),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: widget.onDisplay),
+            if (widget.onMouse != null)
+              ListTile(
+                  leading: const Icon(Icons.mouse_outlined),
+                  title: Text(zh ? '鼠标与手势' : translate('Mouse mode')),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: widget.onMouse),
+            if (widget.mobileActions != null) widget.mobileActions!,
+            link(_MorePage.tools, Icons.work_outline_rounded),
+            if (widget.controls.isNotEmpty)
+              link(_MorePage.controls, Icons.settings_remote_outlined),
+            if (!widget.autoPip) pip,
+            ListTile(
+                leading: const Icon(Icons.expand_more),
+                title: Text(translate('Hide Toolbar')),
+                onTap: widget.onHideToolbar),
+          ],
+        ]),
+        if (page == _MorePage.main)
+          SessionGroup(children: [
+            ListTile(
+                title: Text(translate('Disconnect'),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? const Color(0xffff948c)
+                            : const Color(0xffc3343f))),
+                onTap: widget.onDisconnect),
+          ]),
+      ]),
+    );
+  }
 }
 
 class SessionPanel extends CustomAlertDialog {
@@ -352,8 +1004,19 @@ class SessionPanel extends CustomAlertDialog {
       required String title,
       required this.onClose,
       required Widget child,
+      Widget? titleTrailing,
       this.onBack})
-      : super(title: Text(title), content: child);
+      : super(
+          title: titleTrailing == null
+              ? Text(title)
+              : Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  children: [Text(title), titleTrailing],
+                ),
+          content: child,
+        );
   final VoidCallback onClose;
   final VoidCallback? onBack;
 

@@ -41,11 +41,13 @@ class GestureHelp extends StatefulWidget {
   GestureHelp(
       {Key? key,
       required this.touchMode,
+      required this.scrollWithTwoFingers,
       required this.onTouchModeChange,
       required this.virtualMouseMode,
       this.inputModel})
       : super(key: key);
   final bool touchMode;
+  final bool scrollWithTwoFingers;
   final OnTouchModeChange onTouchModeChange;
   final VirtualMouseMode virtualMouseMode;
   final InputModel? inputModel;
@@ -97,12 +99,26 @@ class _GestureHelpState extends State<GestureHelp> {
 
     final size = MediaQuery.of(context).size;
     final space = 12.0;
+    final scroll = widget.scrollWithTwoFingers;
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
     var width = size.width - 2 * space;
     final minWidth = 90;
     if (size.width > minWidth + 2 * space) {
       final n = (size.width / (minWidth + 2 * space)).floor();
       width = size.width / n - 2 * space;
     }
+    final canvasGestures = [
+      GestureInfo(
+          width,
+          GestureIcons.iconGestureFDrag,
+          scroll && zh ? '双指上下左右滑动' : translate("Two-Finger Move"),
+          scroll
+              ? (zh ? '滚动页面' : translate("Mouse Wheel"))
+              : translate("Canvas Move")),
+      if (!scroll)
+        GestureInfo(width, GestureIcons.iconGesturePinch,
+            translate("Pinch to Zoom"), translate("Canvas Zoom")),
+    ];
     return Center(
         child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 12.0),
@@ -309,16 +325,7 @@ class _GestureHelpState extends State<GestureHelp> {
                               GestureIcons.iconGestureFThreeFingers,
                               translate("Three-Finger vertically"),
                               translate("Mouse Wheel")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGestureFDrag,
-                              translate("Two-Finger Move"),
-                              translate("Canvas Move")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGesturePinch,
-                              translate("Pinch to Zoom"),
-                              translate("Canvas Zoom")),
+                          ...canvasGestures,
                         ]
                       : [
                           GestureInfo(
@@ -341,16 +348,7 @@ class _GestureHelpState extends State<GestureHelp> {
                               GestureIcons.iconGestureFThreeFingers,
                               translate("Three-Finger vertically"),
                               translate("Mouse Wheel")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGestureFDrag,
-                              translate("Two-Finger Move"),
-                              translate("Canvas Move")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGesturePinch,
-                              translate("Pinch to Zoom"),
-                              translate("Canvas Zoom")),
+                          ...canvasGestures,
                         ],
                 )),
               ],

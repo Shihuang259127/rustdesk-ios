@@ -463,9 +463,9 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   for (final actionId in _kToolbarOwnedActionIds) {
     ffi.shortcutModel.unregister(actionId);
   }
-  // toggle_recording is mobile-only here; desktop's registration is owned by
+  // toggle_recording is Android-only here; desktop's registration is owned by
   // `registerSessionShortcutActions` and must not be touched.
-  if (!(isDesktop || isWeb)) {
+  if (isAndroid) {
     ffi.shortcutModel.unregister(kShortcutActionToggleRecording);
   }
 
@@ -739,8 +739,8 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
       actionId: kShortcutActionRefresh,
     ));
   }
-  // record
-  if (!(isDesktop || isWeb) &&
+  // RecordingModel.toggle() is disabled on iOS.
+  if (isAndroid &&
       bind.mainGetLocalOption(key: kOptionHideRecordingButton) != 'Y' &&
       (ffi.recordingModel.start || (perms["recording"] != false))) {
     v.add(TTextMenu(
@@ -749,15 +749,14 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
             Text(translate(ffi.recordingModel.start
                 ? 'Stop session recording'
                 : 'Start session recording')),
-            if (!isIOS)
-              Padding(
-                padding: EdgeInsets.only(left: 12),
-                child: Icon(
-                    ffi.recordingModel.start
-                        ? Icons.pause_circle_filled
-                        : Icons.videocam_outlined,
-                    color: MyTheme.accent),
-              )
+            Padding(
+              padding: EdgeInsets.only(left: 12),
+              child: Icon(
+                  ffi.recordingModel.start
+                      ? Icons.pause_circle_filled
+                      : Icons.videocam_outlined,
+                  color: MyTheme.accent),
+            )
           ],
         ),
         onPressed: () => ffi.recordingModel.toggle(),
@@ -1487,7 +1486,7 @@ void registerToolbarShortcuts(BuildContext context, String id, FFI ffi) {
 
   register([
     ..._kToolbarOwnedActionIds,
-    if (!(isDesktop || isWeb)) kShortcutActionToggleRecording,
+    if (isAndroid) kShortcutActionToggleRecording,
   ], () => toolbarControls(context, id, ffi));
   register(_kToolbarKeyboardToggleActionIds, () => toolbarKeyboardToggles(ffi));
   register(_kToolbarCursorActionIds, () => toolbarCursor(context, id, ffi));

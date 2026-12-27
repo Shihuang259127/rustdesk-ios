@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' show min;
 
+import 'package:flutter/cupertino.dart' show CupertinoPageRoute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
@@ -23,12 +25,17 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
+import '../ios_pip_video.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 import '../widgets/session_actions.dart';
 import '../widgets/mobile_surface.dart';
+import '../widgets/ios_live_dictation.dart';
 import '../widgets/ios_session_keyboard.dart';
+import '../widgets/ios_shortcut_manager.dart';
+import '../widgets/ios_shortcuts.dart';
 import '../widgets/ios_mouse_bar.dart';
+import '../widgets/ios_remote_text.dart';
 
 final initText = '1' * 1024;
 
@@ -94,8 +101,23 @@ class RemotePage extends StatefulWidget {
 class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _timer;
   static const _pipEvents = MethodChannel('rustdesk/pip-events');
+  late final _pipVideo = IosPipVideo();
+  static const _floatingLockOption = 'ios-show-floating-canvas-lock';
+  late bool _showFloatingLock =
+      bind.mainGetLocalOption(key: _floatingLockOption) == 'Y';
   late SessionActions _actions =
       SessionActions(bind.mainGetLocalOption(key: SessionActions.option));
+  late final _shortcuts = IosShortcuts(
+      bind.mainGetLocalOption(key: IosShortcuts.option),
+      bind.mainGetLocalOption(key: SessionActions.option).isEmpty
+          ? const []
+          : _actions.keys);
+
+  bool get _allowSecureAttention =>
+      gFFI.connType == ConnType.defaultConn &&
+      gFFI.ffiModel.pi.platform == kPeerPlatformWindows &&
+      gFFI.ffiModel.pi.sasEnabled;
+
   bool _editingAction = false;
   bool _ready = false;
   Worker? _connectionWorker;
@@ -108,6 +130,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _hasInput &&
       inputModel.keyboardInputAllowed;
 
+  bool get _autoPip => _actions.autoPip && !bind.isDisableSettings();
+
   Future<void> _pip(String method) async {
     if (!isIOS || !_ready) return;
     final active = sessionId;
@@ -115,7 +139,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     try {
       final ok = await remoteChannel.invokeMethod<bool>(method, {
         'session': active.toString(),
-        'auto': _actions.autoPip && !bind.isDisableSettings(),
+        'token': _pipVideo.token,
+        'auto': _autoPip,
       });
       if (!mounted ||
           !_ready ||
@@ -157,6 +182,83 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         command: chord.modifiers.contains('win'));
   }
 
+  IosLiveDictation? _dictation;
+
+  Future<void> _toggleDictation() async {
+    final current = _dictation;
+    if (current != null) {
+      await current.finish();
+      return;
+    }
+    final active = sessionId;
+    final epoch = _connectionEpoch;
+    final route = ModalRoute.of(context);
+    bool valid() =>
+        _canSend &&
+        !_editingAction &&
+        _panel == null &&
+        epoch == _connectionEpoch &&
+        active == sessionId &&
+        route?.isCurrent == true &&
+        gFFI.chatModel.chatWindowOverlayEntry == null &&
+        !gFFI.chatModel.inputNode.hasFocus;
+    if (!valid()) return;
+    final attempt = IosLiveDictation(
+      canSend: valid,
+      send: (value) => bind.sessionInputString(sessionId: active, value: value),
+      onChanged: () {
+        if (mounted) setState(() {});
+      },
+    );
+    setState(() {
+      _pinned = false;
+      _dictation = attempt;
+    });
+    final result = await attempt.start();
+    if (!mounted || _dictation != attempt) return;
+    setState(() => _dictation = null);
+    if (!valid()) return;
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    switch (result) {
+      case DictationResult.unavailable:
+        showToast(zh
+            ? '本机听写不可用，请检查麦克风和语音识别权限'
+            : 'Check microphone and on-device speech recognition access');
+        break;
+      case DictationResult.revised:
+        showToast(zh
+            ? '识别结果有改动，听写已停止，请核对电脑上的文字'
+            : 'Dictation paused after a revision. Check the remote text.');
+        break;
+      case DictationResult.failed:
+        showToast(zh
+            ? '听写中断，请核对电脑上的文字'
+            : 'Dictation interrupted. Check the remote text.');
+        break;
+      default:
+        break;
+    }
+  }
+
+  // Finish the last phrase before moving focus or submitting the remote form.
+  Future<void> _afterDictation(VoidCallback action) async {
+    final current = _dictation;
+    if (current != null) {
+      final epoch = _connectionEpoch;
+      final active = sessionId;
+      if (current.finishing ||
+          await current.finish() != DictationResult.sent ||
+          !_canSend ||
+          active != sessionId ||
+          epoch != _connectionEpoch ||
+          _editingAction ||
+          gFFI.chatModel.chatWindowOverlayEntry != null ||
+          gFFI.chatModel.inputNode.hasFocus ||
+          ModalRoute.of(context)?.isCurrent != true) return;
+    }
+    action();
+  }
+
   Future<void> _runAction(QuickAction action, [int slot = 0]) async {
     if (!_ready ||
         _editingAction ||
@@ -166,12 +268,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (action == QuickAction.lock) {
       final canvas = gFFI.canvasModel;
       canvas.setLocked(!canvas.locked);
-      showToast(canvas.locked ? '画面已锁定' : '画面已解锁');
+      if (!iosLayout) showToast(canvas.locked ? '画面已锁定' : '画面已解锁');
       return;
     }
     if (action != QuickAction.settings && !_canSend) {
       showToast('当前会话不允许键盘输入');
       return;
+    }
+    if (iosLayout && action == QuickAction.voice) {
+      if (gFFI.chatModel.chatWindowOverlayEntry != null ||
+          gFFI.chatModel.inputNode.hasFocus) return;
+      if (_actions.liveDictation) {
+        await _toggleDictation();
+        return;
+      }
+      setState(() {
+        _pinned = false;
+      });
     }
     if (action == QuickAction.keyboard) {
       openKeyboard();
@@ -193,7 +306,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (isAndroid) await gFFI.invokeMethod('enable_soft_keyboard', true);
       if (!mounted || sessionId != active) return;
       if (action == QuickAction.settings) {
-        final next = await editSessionActions(context, _actions, ios: isIOS);
+        if (iosLayout) {
+          final before = _shortcuts.encode();
+          final platform = gFFI.ffiModel.pi.platform;
+          final sas = _allowSecureAttention;
+          await Navigator.of(context).push(CupertinoPageRoute<void>(
+            fullscreenDialog: true,
+            builder: (_) => IosShortcutManager(
+                book: _shortcuts, platform: platform, sas: sas),
+          ));
+          final after = _shortcuts.encode();
+          if (after != before) {
+            await bind.mainSetLocalOption(
+                key: IosShortcuts.option, value: after);
+          }
+          return;
+        }
+        final next = await editSessionActions(context, _actions);
         if (!mounted || next == null || sessionId != active) return;
         setState(() => _actions = next);
         _saveActions();
@@ -202,6 +331,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             context: context,
             isScrollControlled: true,
             useSafeArea: true,
+            backgroundColor: iosLayout ? Colors.transparent : null,
             builder: (_) => DictationSheet(ios: isIOS));
         if (_canSend &&
             epoch == _connectionEpoch &&
@@ -214,7 +344,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       }
     } finally {
       _editingAction = false;
-      if (mounted && sessionId == active) {
+      if (iosLayout && mounted) {
+        setState(() {});
+        // The remote focus scope is excluded until the local editor closes.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              sessionId == active &&
+              epoch == _connectionEpoch &&
+              !_editingAction &&
+              !_showEdit &&
+              ModalRoute.of(context)?.isCurrent == true) {
+            _physicalFocusNode.requestFocus();
+          }
+        });
+      } else if (mounted && sessionId == active && epoch == _connectionEpoch) {
         _disableAndroidSoftKeyboard();
         _physicalFocusNode.requestFocus();
       }
@@ -222,6 +365,28 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   bool _showBar = !isWebDesktop;
+  bool _dockToolOpen = false;
+  final _dockEnds = <bool, bool>{};
+
+  String _dockPositionKey(bool vertical) =>
+      vertical ? 'ios-dock-bottom' : 'ios-dock-right';
+
+  bool _dockAtEnd(bool vertical) => _dockEnds.putIfAbsent(vertical,
+      () => bind.mainGetLocalOption(key: _dockPositionKey(vertical)) == 'Y');
+
+  void _collapseDock(bool vertical, bool atEnd) {
+    if (!_showBar || _dockToolOpen || _editingAction) return;
+    _afterDictation(() {
+      if (!mounted || _panel != null || _pinned) return;
+      if (_dockAtEnd(vertical) != atEnd) {
+        _dockEnds[vertical] = atEnd;
+        bind.mainSetLocalOption(
+            key: _dockPositionKey(vertical), value: atEnd ? 'Y' : '');
+      }
+      setState(() => _showBar = false);
+    });
+  }
+
   bool _showGestureHelp = false;
   String _value = '';
   Orientation? _currentOrientation;
@@ -255,6 +420,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final keyboardVisibilityController = KeyboardVisibilityController();
   late final StreamSubscription<bool> keyboardSubscription;
   final FocusNode _mobileFocusNode = FocusNode();
+  final _iosEditorKey = GlobalKey<EditableTextState>();
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
   KeyboardPanel? _panel;
@@ -264,6 +430,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _closeTool() {
     _toolRequest++;
+    if (_dockToolOpen && mounted) setState(() => _dockToolOpen = false);
     gFFI.dialogManager.dismissByTag(_toolTag);
   }
 
@@ -281,46 +448,78 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !inputModel.isViewCamera;
 
   void _onInputPermissionChanged() {
-    if (_hasInput || (_panel == null && !_pinned && !_showEdit)) return;
+    if (!_canSend) _dictation?.cancel();
+    if (_hasInput || (_panel == null && !_pinned && !_showEdit)) {
+      return;
+    }
     _pinned = false;
     _selectKeyboard(null);
   }
 
+  bool get _composing {
+    final editing = _textController.value;
+    return _showEdit &&
+        editing.isComposingRangeValid &&
+        !editing.composing.isCollapsed;
+  }
+
   void _selectKeyboard(KeyboardPanel? next) {
-    if (next != null && !_hasInput) return;
+    if (next != null && (!_hasInput || _editingAction)) return;
+    if (next != null && _composing) {
+      showToast(Localizations.localeOf(context).languageCode == 'zh'
+          ? '请先确认输入法候选词'
+          : 'Finish composing text first');
+      return;
+    }
     _closeTool();
+    _iosKeyboardWorkaroundTimer?.cancel();
     if (next != _panel || next == null) _clearTouchModifiers();
     if (next == KeyboardPanel.system) {
       openKeyboard();
       return;
     }
     _timer?.cancel();
-    _mobileFocusNode.unfocus();
-    _physicalFocusNode.requestFocus();
+    final replaceIme = _showEdit && next != null;
     setState(() {
       _showEdit = false;
       if (next == null && _panel == null) _pinned = false;
       _panel = next;
     });
+    void releaseIme() {
+      if (!mounted ||
+          _showEdit ||
+          _editingAction ||
+          _panel != next ||
+          gFFI.chatModel.inputNode.hasFocus) return;
+      _mobileFocusNode.unfocus();
+      _physicalFocusNode.requestFocus();
+    }
+
+    // Paint the replacement under UIKit before allowing the IME to dismiss.
+    if (replaceIme) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => releaseIme());
+    } else {
+      releaseIme();
+    }
   }
 
-  Widget _iosKeyboard() {
+  Widget _iosKeyboard({required bool onRight}) {
     final peer = gFFI.ffiModel.pi.platform;
     return IosSessionKeyboard(
+        onRight: onRight,
         panel: _panel,
         input: inputModel,
         onPanel: _selectKeyboard,
         canSend: () =>
             _canSend &&
+            !_composing &&
             !_editingAction &&
             ModalRoute.of(context)?.isCurrent == true,
         peerPlatform: peer,
         isMac: peer == kPeerPlatformMacOS,
         extended: peer == kPeerPlatformWindows || peer == kPeerPlatformLinux,
         onChord: _sendChord,
-        onSecureAttention: gFFI.connType == ConnType.defaultConn &&
-                peer == kPeerPlatformWindows &&
-                gFFI.ffiModel.pi.sasEnabled
+        onSecureAttention: _allowSecureAttention
             ? () {
                 if (_canSend && gFFI.ffiModel.pi.sasEnabled) {
                   bind.sessionCtrlAltDel(sessionId: sessionId);
@@ -328,7 +527,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               }
             : null,
         onPrompt: (key) => sendPrompt(peer == kPeerPlatformMacOS, key),
-        actions: _actions,
+        shortcuts: _shortcuts,
         pinned: _pinned,
         onPin: () => setState(() => _pinned = !_pinned),
         onAction: (action, index) {
@@ -344,8 +543,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
 
-  final TextEditingController _textController =
-      TextEditingController(text: initText);
+  late final TextEditingController _textController = iosLayout
+      ? IosRemoteTextController(_sendIosEdit)
+      : TextEditingController(text: initText);
 
   _RemotePageState(String id) {
     initSharedStates(id);
@@ -358,10 +558,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     super.initState();
     if (isIOS) {
       _pipEvents.setMethodCallHandler((call) async {
-        if (!mounted || !_ready || call.arguments != sessionId.toString()) {
+        if (!mounted || !_ready || call.arguments != _pipVideo.token) {
           return;
         }
-        if (call.method == 'pipRefresh') {
+        if (call.method == 'pipHidden') {
+          // The app may already be back by the time a background event runs.
+          if (WidgetsBinding.instance.lifecycleState !=
+              AppLifecycleState.resumed) {
+            await _pipVideo.setHidden(gFFI, true);
+          }
+        } else if (call.method == 'pipRefresh') {
           await sessionRefreshVideo(sessionId, gFFI.ffiModel.pi);
         } else if (call.method == 'pipFailed') {
           showToast('小窗启动失败，请检查系统画中画设置');
@@ -372,14 +578,21 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _connectionWorker = ever<bool>(gFFI.ffiModel.waitForFirstImage, (waiting) {
       if (!waiting || !_ready) return;
       _connectionEpoch++;
-      if (iosLayout) _closeTool();
+      _dictation?.cancel();
+      if (isIOS) {
+        unawaited(_pip('endPip'));
+        _pipVideo.reset();
+      }
+      _ready = false;
       _lastViewport = null;
       _viewportTimer?.cancel();
-      _panel = null;
       _pinned = false;
-      if (iosLayout) _showEdit = false;
-      if (isIOS) unawaited(_pip('endPip'));
-      _ready = false;
+      if (iosLayout) {
+        _selectKeyboard(null);
+        _iosEditor.reset();
+      } else {
+        _panel = null;
+      }
     });
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
     gFFI.start(
@@ -390,6 +603,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       forceRelay: widget.forceRelay,
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       gFFI.dialogManager
           .showLoading(translate('Connecting...'), onCancel: closeConnection);
@@ -405,6 +619,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         .changeCurrentKey(MessageKey(widget.id, ChatModel.clientModeID));
     _blockableOverlayState.applyFfi(gFFI);
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
+      if (!mounted || peerId != widget.id) return;
       gFFI.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: gFFI.sessionId));
       if (gFFI.recordingModel.start) {
@@ -419,7 +634,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // what we want here.
       if (mounted) {
         _ready = true;
-        if (isIOS && _actions.autoPip && !bind.isDisableSettings()) {
+        if (iosLayout) setState(() {});
+        if (isIOS && _autoPip) {
           unawaited(_pip('configurePip'));
         }
         toolbarControls(context, widget.id, gFFI);
@@ -449,44 +665,48 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    _dictation?.cancel();
     _viewportTimer?.cancel();
     if (isIOS) {
       _pipEvents.setMethodCallHandler(null);
       if (_ready) unawaited(_pip('endPip'));
+      _pipVideo.reset();
     }
     _ready = false;
     _connectionWorker?.dispose();
     if (iosLayout) gFFI.ffiModel.removeListener(_onInputPermissionChanged);
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
-    // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
-    // after several awaits (canvas save, image update, the `enable_soft_keyboard`
-    // platform call), so if the app is backgrounded while this page is disposing,
-    // dispose can be suspended before reaching it and the connection is never torn
-    // down. The reconnect then re-attaches to the leaked session and is stuck on
-    // "Connecting...". Dispatching it here makes teardown happen synchronously on
-    // pop; the `sessionClose` in `gFFI.close()` becomes a no-op once removed.
+    // Mobile connections reuse a session ID. Close it exactly once on iOS,
+    // before an await can allow the next connection to start.
     unawaited(bind.sessionClose(sessionId: sessionId));
+    _timer?.cancel();
+    _iosKeyboardWorkaroundTimer?.cancel();
+    unawaited(keyboardSubscription.cancel());
+    _mobileFocusNode.dispose();
+    _physicalFocusNode.dispose();
+    _textController.dispose();
+    if (isIOS) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
+          overlays: SystemUiOverlay.values));
+    }
     // https://github.com/flutter/flutter/issues/64935
     super.dispose();
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);
     gFFI.inputModel.listenToMouse(false);
     gFFI.imageModel.disposeImage();
     gFFI.cursorModel.disposeImages();
-    await gFFI.invokeMethod("enable_soft_keyboard", true);
-    _mobileFocusNode.dispose();
-    _physicalFocusNode.dispose();
+    if (!isIOS) await gFFI.invokeMethod("enable_soft_keyboard", true);
     clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
     _waylandKeyboardGateWorker?.dispose();
     inputModel.keyboardInputAllowed = true;
-    await gFFI.close();
-    _timer?.cancel();
-    _iosKeyboardWorkaroundTimer?.cancel();
+    await gFFI.close(closeSession: !isIOS);
     gFFI.dialogManager.dismissAll();
-    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
-        overlays: SystemUiOverlay.values);
+    if (!isIOS) {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
+          overlays: SystemUiOverlay.values);
+    }
     WakelockManager.disable(_uniqueKey);
-    await keyboardSubscription.cancel();
     removeSharedStates(widget.id);
     // `on_voice_call_closed` should be called when the connection is ended.
     // The inner logic of `on_voice_call_closed` will check if the voice call is active.
@@ -496,7 +716,21 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Permission prompts also make the app inactive before recording starts.
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        (state == AppLifecycleState.inactive && _dictation?.started == true)) {
+      _dictation?.cancel();
+    }
     if (state == AppLifecycleState.resumed) {
+      if (isIOS && mounted && _ready) {
+        unawaited(_pipVideo.setHidden(gFFI, false));
+      }
+      if (iosLayout && mounted && ModalRoute.of(context)?.isCurrent == true) {
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+        if (_showEdit && _panel == KeyboardPanel.system) _focusIosEditor();
+      }
       trySyncClipboard();
     }
   }
@@ -555,13 +789,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       );
 
   void onSoftKeyboardChanged(bool visible) {
-    if (_editingAction) return;
+    if (_editingAction || !mounted) return;
+    // UIKeyboardWillHide is also sent during an input-method change. Only
+    // explicit panel changes should tear down an active iOS editor.
+    if (iosLayout && (_panel != null || visible)) {
+      // Flutter can deliver the close and show events in the same frame.
+      // Check focus after the old client has finished detaching.
+      if (visible && _showEdit) _focusIosEditor(onlyIfDetached: true);
+      return;
+    }
     if (!visible) {
-      if (_panel == KeyboardPanel.system) {
-        _clearTouchModifiers();
-        _showEdit = false;
-        _panel = null;
-      }
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
       if (gFFI.chatModel.chatWindowOverlayEntry == null &&
@@ -575,10 +812,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (isIOS) {
         _iosKeyboardWorkaroundTimer?.cancel();
         _iosKeyboardWorkaroundTimer = Timer(Duration(milliseconds: 100), () {
-          if (!mounted || gFFI.chatModel.inputNode.hasFocus) return;
+          if (!mounted ||
+              _showEdit ||
+              _editingAction ||
+              gFFI.chatModel.inputNode.hasFocus) return;
           _physicalFocusNode.unfocus();
           _iosKeyboardWorkaroundTimer = Timer(Duration(milliseconds: 50), () {
-            if (!mounted || gFFI.chatModel.inputNode.hasFocus) return;
+            if (!mounted ||
+                _showEdit ||
+                _editingAction ||
+                gFFI.chatModel.inputNode.hasFocus) return;
             _physicalFocusNode.requestFocus();
           });
         });
@@ -598,53 +841,36 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     setState(() {});
   }
 
-  void _handleIOSSoftKeyboardInput(String newValue) {
-    var oldValue = _value;
-    _value = newValue;
-    var i = newValue.length - 1;
-    for (; i >= 0 && newValue[i] != '1'; --i) {}
-    var j = oldValue.length - 1;
-    for (; j >= 0 && oldValue[j] != '1'; --j) {}
-    if (i < j) j = i;
-    var subNewValue = newValue.substring(j + 1);
-    var subOldValue = oldValue.substring(j + 1);
+  IosRemoteTextController get _iosEditor =>
+      _textController as IosRemoteTextController;
 
-    // get common prefix of subNewValue and subOldValue
-    var common = 0;
-    for (;
-        common < subOldValue.length &&
-            common < subNewValue.length &&
-            subNewValue[common] == subOldValue[common];
-        ++common) {}
-
-    // get newStr from subNewValue
-    var newStr = "";
-    if (subNewValue.length > common) {
-      newStr = subNewValue.substring(common);
-    }
-
-    // Set the value to the old value and early return if is still composing. (1 && 2)
-    // 1. The composing range is valid
-    // 2. The new string is shorter than the composing range.
-    if (_textController.value.isComposingRangeValid) {
-      final composingLength = _textController.value.composing.end -
-          _textController.value.composing.start;
-      if (composingLength > newStr.length) {
-        _value = oldValue;
-        return;
-      }
-    }
-
-    // Delete the different part in the old value.
-    for (i = 0; i < subOldValue.length - common; ++i) {
+  void _sendIosEdit(int backspaces, String text) {
+    if (!_canSend ||
+        !_showEdit ||
+        _panel != KeyboardPanel.system ||
+        _editingAction ||
+        !_mobileFocusNode.hasPrimaryFocus ||
+        ModalRoute.of(context)?.isCurrent != true) return;
+    for (var i = 0; i < backspaces; ++i) {
       inputModel.inputKey('VK_BACK');
     }
-
-    // Input the new string.
-    if (newStr.length > 1) {
-      bind.sessionInputString(sessionId: sessionId, value: newStr);
+    if (text.isEmpty) return;
+    if (text == '\n' || text == '\r') {
+      inputModel.inputKey('VK_RETURN');
+    } else if (text == ' ') {
+      inputModel.inputKey('VK_SPACE');
+    } else if (text == '\t') {
+      inputModel.inputKey('VK_TAB');
+    } else if (text.length == 1 &&
+        text.codeUnitAt(0) < 128 &&
+        (inputModel.ctrl ||
+            inputModel.alt ||
+            inputModel.command ||
+            inputModel.shift)) {
+      inputModel.inputKey(text);
     } else {
-      inputChar(newStr);
+      // Send even a single confirmed Chinese character as text, never a key code.
+      bind.sessionInputString(sessionId: sessionId, value: text);
     }
   }
 
@@ -693,19 +919,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
   }
 
-  // handle mobile virtual keyboard
-  void handleSoftKeyboardInput(String newValue) {
-    if (!inputModel.keyboardInputAllowed ||
-        (iosLayout && (!_showEdit || !_canSend))) {
-      return;
-    }
-    if (isIOS) {
-      _handleIOSSoftKeyboardInput(newValue);
-    } else {
-      _handleNonIOSSoftKeyboardInput(newValue);
-    }
-  }
-
   void inputChar(String char) {
     if (!inputModel.keyboardInputAllowed) {
       return;
@@ -718,7 +931,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     inputModel.inputKey(char);
   }
 
-  void openKeyboard() {
+  void openKeyboard({bool preferComputer = false}) {
+    _dictation?.cancel();
     final allowWaylandKeyboard =
         mainGetPeerBoolOptionSync(widget.id, kPeerOptionAllowWaylandKeyboard);
     if (shouldShowWaylandKeyboardPrompt(
@@ -732,30 +946,67 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         connectionId: sessionId.toString(),
         ffi: gFFI,
         onEnable: () async {
-          _openKeyboardUnlocked();
+          _openKeyboardUnlocked(preferComputer: preferComputer);
         },
       );
       return;
     }
-    _openKeyboardUnlocked();
+    _openKeyboardUnlocked(preferComputer: preferComputer);
   }
 
-  void _openKeyboardUnlocked() {
+  void _focusIosEditor({bool onlyIfDetached = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_canSend ||
+          !_showEdit ||
+          _editingAction ||
+          _panel != KeyboardPanel.system ||
+          gFFI.chatModel.inputNode.hasFocus ||
+          ModalRoute.of(context)?.isCurrent != true) return;
+      if (!_mobileFocusNode.hasPrimaryFocus) {
+        // Losing focus clears the marked range. Never reuse the old IME's
+        // unconfirmed text as a committed prefix in the new client.
+        _iosEditor.reset();
+      } else if (onlyIfDetached) {
+        return;
+      }
+      _iosEditorKey.currentState?.requestKeyboard();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _openKeyboardUnlocked({bool preferComputer = false}) {
     if (!mounted || (iosLayout && !_hasInput)) return;
     inputModel.keyboardInputAllowed = true;
+    if (iosLayout &&
+        preferComputer &&
+        MediaQuery.orientationOf(context) == Orientation.landscape) {
+      if (_canSend) _selectKeyboard(KeyboardPanel.computer);
+      return;
+    }
     gFFI.invokeMethod("enable_soft_keyboard", true);
+    if (iosLayout) {
+      if (!_canSend || _editingAction) return;
+      _timer?.cancel();
+      _iosKeyboardWorkaroundTimer?.cancel();
+      if (!_showEdit) _iosEditor.reset();
+      setState(() {
+        _panel = KeyboardPanel.system;
+        _showEdit = true;
+      });
+      _focusIosEditor();
+      return;
+    }
     // destroy first, so that our _value trick can work
     _value = initText;
     _textController.text = _value;
     setState(() => _showEdit = false);
     _timer?.cancel();
     _timer = Timer(kMobileDelaySoftKeyboard, () {
-      if (!mounted || (iosLayout && !_canSend)) return;
+      if (!mounted) return;
       // show now, and sleep a while to requestFocus to
       // make sure edit ready, so that keyboard won't show/hide/show/hide happen
       setState(() {
         _showEdit = true;
-        if (iosLayout) _panel = KeyboardPanel.system;
       });
       _timer?.cancel();
       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
@@ -777,9 +1028,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final keyboardIsVisible =
         keyboardVisibilityController.isVisible && _showEdit;
-    final showActionButton = iosLayout
-        ? !_showBar && _panel == null
-        : !_showBar || keyboardIsVisible || _showGestureHelp;
+    final showIosKeyboard = iosLayout &&
+        (_panel != null || _pinned) &&
+        _canSend &&
+        gFFI.chatModel.chatWindowOverlayEntry == null;
+    final showActionButton =
+        !iosLayout && (!_showBar || keyboardIsVisible || _showGestureHelp);
+    final landscape =
+        iosLayout && MediaQuery.orientationOf(context) == Orientation.landscape;
+    final sideKeyboard =
+        showIosKeyboard && landscape && _panel != KeyboardPanel.system;
 
     return WillPopScope(
       onWillPop: () async {
@@ -787,6 +1045,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         return false;
       },
       child: Scaffold(
+          resizeToAvoidBottomInset: showIosKeyboard ? false : null,
           // workaround for https://github.com/rustdesk/rustdesk/issues/3131
           floatingActionButtonLocation: keyboardIsVisible
               ? FABLocation(FloatingActionButtonLocation.endFloat, 0, -35)
@@ -826,51 +1085,101 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           gFFI.ffiModel.tryShowAndroidActionsOverlay();
                           return Offstage();
                         }(),
-                  if (!iosLayout || _panel == null || !_canSend)
-                    _bottomWidget(),
+                  if (!iosLayout) _bottomWidget(),
                   gFFI.ffiModel.pi.isSet.isFalse
                       ? emptyOverlay(MyTheme.canvasColor)
                       : Offstage(),
                 ],
               )),
           body: iosLayout
-              ? Column(children: [
-                  Expanded(
-                      child: Stack(fit: StackFit.expand, children: [
-                    _canvasBody(keyboardIsVisible),
-                    if (_panel != null && _canSend)
-                      ListenableBuilder(
-                        listenable: gFFI.ffiModel.virtualMouseMode,
-                        builder: (context, _) {
-                          final model = gFFI.ffiModel;
-                          if (model.touchMode ||
-                              !model.virtualMouseMode.showVirtualMouse ||
-                              model.virtualMouseMode.showVirtualJoystick) {
-                            return const SizedBox.shrink();
-                          }
-                          return SafeArea(
-                              child: IosMouseBar(
-                            input: inputModel,
-                            canSend: () =>
-                                _canSend &&
-                                !_editingAction &&
-                                ModalRoute.of(context)?.isCurrent == true,
-                            onMove: (delta) => gFFI.cursorModel
-                                .updatePan(delta, Offset.zero, false),
-                          ));
-                        },
-                      ),
-                  ])),
-                  if ((_panel != null || _pinned) &&
-                      _canSend &&
-                      gFFI.chatModel.chatWindowOverlayEntry == null)
-                    ConstrainedBox(
-                        constraints: BoxConstraints(
-                            maxHeight: MediaQuery.sizeOf(context).height * .46),
-                        child: _iosKeyboard()),
-                ])
+              ? Flex(
+                  direction: sideKeyboard ? Axis.horizontal : Axis.vertical,
+                  textDirection: TextDirection.ltr,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                      Expanded(
+                          // Only the side panel touches the right screen edge.
+                          child: Builder(
+                              builder: (region) => MediaQuery.removePadding(
+                                  context: region,
+                                  removeRight: sideKeyboard,
+                                  child: _iosCanvas(keyboardIsVisible,
+                                      showIosKeyboard, landscape)))),
+                      if (showIosKeyboard)
+                        ConstrainedBox(
+                            constraints: sideKeyboard
+                                ? BoxConstraints.tightFor(
+                                    width: _sideKeyboardWidth(context))
+                                : BoxConstraints(
+                                    maxHeight:
+                                        MediaQuery.sizeOf(context).height *
+                                            .80),
+                            child: _iosKeyboard(onRight: sideKeyboard)),
+                    ])
               : _canvasBody(keyboardIsVisible)),
     );
+  }
+
+  Widget _iosCanvas(
+          bool keyboardIsVisible, bool showIosKeyboard, bool landscape) =>
+      Stack(fit: StackFit.expand, children: [
+        ExcludeFocus(
+            excluding: _editingAction, child: _canvasBody(keyboardIsVisible)),
+        if (_panel != null && _canSend)
+          ListenableBuilder(
+            listenable: gFFI.ffiModel.virtualMouseMode,
+            builder: (context, _) {
+              final model = gFFI.ffiModel;
+              if (model.touchMode ||
+                  !model.virtualMouseMode.showVirtualMouse ||
+                  model.virtualMouseMode.showVirtualJoystick) {
+                return const SizedBox.shrink();
+              }
+              return SafeArea(
+                  child: IosMouseBar(
+                input: inputModel,
+                canSend: () =>
+                    _canSend &&
+                    !_editingAction &&
+                    ModalRoute.of(context)?.isCurrent == true,
+                onMove: (delta) =>
+                    gFFI.cursorModel.updatePan(delta, Offset.zero, false),
+              ));
+            },
+          ),
+        if (!showIosKeyboard)
+          Positioned(
+            left: landscape ? null : 0,
+            right: 0,
+            top: landscape ? 0 : null,
+            // The Scaffold removes the body's bottom safe inset.
+            bottom: MediaQuery.viewPaddingOf(context).bottom,
+            child: Obx(() => !gFFI.ffiModel.pi.isSet.value ||
+                    gFFI.ffiModel.waitForFirstImage.value ||
+                    gFFI.ffiModel.pi.displays.isEmpty
+                ? const SizedBox.shrink()
+                : getBottomAppBar(vertical: landscape)),
+          ),
+        if (_ready && !_editingAction && _showFloatingLock)
+          Selector<CanvasModel, bool>(
+            selector: (_, canvas) => canvas.locked,
+            builder: (_, locked, __) => CanvasLockButton(
+              label: translate('Lock canvas'),
+              locked: locked,
+              onPressed: () => _runAction(QuickAction.lock),
+            ),
+          ),
+      ]);
+
+  double _sideKeyboardWidth(BuildContext context) {
+    final safe = MediaQuery.viewPaddingOf(context);
+    final available = MediaQuery.sizeOf(context).width - safe.horizontal;
+    // Reserve a usable canvas even in a small landscape window.
+    final panel = _panel == null
+        ? 60.0
+        : min(
+            available * .55, (available * .46).clamp(300.0, 420.0).toDouble());
+    return panel + safe.right;
   }
 
   Widget _canvasBody(bool keyboardIsVisible) =>
@@ -931,7 +1240,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       ]);
 
   bool _handleLocalKeyEvent(KeyEvent event) => handleMobileLocalKeyEvent(event,
-      remoteFocused: _physicalFocusNode.hasPrimaryFocus,
+      remoteFocused: !_editingAction && _physicalFocusNode.hasPrimaryFocus,
       inputModel: inputModel);
 
   Widget getRawPointerAndKeyBody(Widget child) {
@@ -941,7 +1250,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (iosLayout) {
       child = Stack(children: [
         Positioned.fill(child: child),
-        if (_showEdit) _keyboardInput(),
+        if (_panel != null) _keyboardInput(),
       ]);
     }
     return RawPointerMouseRegion(
@@ -958,68 +1267,74 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget getBottomAppBar() {
+  Widget getBottomAppBar({bool vertical = false}) {
     final ffiModel = Provider.of<FfiModel>(context);
     if (iosLayout) {
       final input = _hasInput;
-      return SessionDock(beforeTap: _closeTool, actions: [
-        if (bind.mainGetBuildinOption(key: kOptionHideToolbarDisplaySettings) !=
-            'Y')
-          (
-            icon: Icons.desktop_windows_outlined,
-            label: translate('Display'),
-            onTap: () {
-              setState(() => _showEdit = false);
-              final request = _toolRequest;
-              showOptions(context, widget.id, gFFI.dialogManager,
-                  tag: _toolTag, stillSelected: () => _toolRequest == request);
-            }
-          ),
-        if (input)
-          (
-            icon: Icons.keyboard_outlined,
-            label: translate('Keyboard'),
-            onTap: openKeyboard
-          ),
-        if (input && ffiModel.isPeerAndroid)
-          (
-            icon: Icons.phone_android,
-            label: translate('Mobile Actions'),
-            onTap: () =>
-                gFFI.dialogManager.toggleMobileActionsOverlay(ffi: gFFI)
-          )
-        else if (input &&
-            bind.mainGetBuildinOption(
-                    key: kOptionHideToolbarKeyboardSettings) !=
-                'Y')
-          (
-            icon: ffiModel.touchMode
-                ? Icons.touch_app_outlined
-                : Icons.mouse_outlined,
-            label: translate(ffiModel.touchMode ? 'Touch mode' : 'Mouse mode'),
-            onTap: () => gFFI.dialogManager.show(
-                (_, close, ctx) => SessionPanel(
-                    title: translate('Mouse mode'),
-                    onClose: close,
-                    child: SessionGroup(children: [_gestureHelp()])),
-                tag: _toolTag,
-                clickMaskDismiss: true,
-                backDismiss: true)
-          ),
-        (
-          icon: Icons.chat_bubble_outline_rounded,
-          label: translate('Chat'),
-          onTap: () => onPressedTextChat(widget.id)
-        ),
-        (
-          icon: Icons.more_horiz,
-          label: translate('More'),
-          onTap: () {
-            setState(() => _showEdit = false);
-            showActions(widget.id);
-          }
-        ),
-      ]);
+      final zh = Localizations.localeOf(context).languageCode == 'zh';
+      final live = _dictation;
+      final canSend = _canSend;
+      final DockAction microphone = (
+        icon: Icons.mic_none_rounded,
+        label: live != null
+            ? (zh ? '停止听写' : 'Stop dictation')
+            : (zh ? '听写' : 'Dictate'),
+        onTap: () => _runAction(QuickAction.voice),
+      );
+      void keyboard() => openKeyboard(preferComputer: vertical);
+      return SessionDock(
+          vertical: vertical,
+          collapsed: !_showBar,
+          atEnd: _dockAtEnd(vertical),
+          paused: _dockToolOpen ||
+              _editingAction ||
+              gFFI.chatModel.chatWindowOverlayEntry != null,
+          onShow: () => setState(() => _showBar = true),
+          beforeTap: _closeTool,
+          microphone: canSend ? microphone : null,
+          listeningStatus: live == null
+              ? null
+              : live.finishing
+                  ? (zh ? '正在完成听写' : 'Finishing dictation')
+                  : live.started
+                      ? (zh ? '正在听写' : 'Dictating')
+                      : (zh ? '正在启动听写' : 'Starting dictation'),
+          onHold: !_actions.liveDictation
+              ? null
+              : () {
+                  if (_dictation == null) _runAction(QuickAction.voice);
+                },
+          onRelease:
+              !_actions.liveDictation ? null : () => _dictation?.finish(),
+          onHide: (atEnd) => _collapseDock(vertical, atEnd),
+          actions: [
+            if (input)
+              (
+                icon: Icons.keyboard_outlined,
+                label: translate('Keyboard'),
+                onTap: () => _afterDictation(keyboard)
+              ),
+            if (canSend) ...[
+              (
+                icon: Icons.keyboard_return_rounded,
+                label: 'Enter',
+                onTap: () => _afterDictation(() => _sendChord('Enter'))
+              ),
+              (
+                icon: Icons.keyboard_tab_rounded,
+                label: 'Tab',
+                onTap: () => _afterDictation(() => _sendChord('Tab'))
+              ),
+            ],
+            (
+              icon: Icons.more_horiz_rounded,
+              label: translate('More'),
+              onTap: () => _afterDictation(() {
+                    setState(() => _showEdit = false);
+                    showActions(widget.id);
+                  })
+            ),
+          ]);
     }
     return BottomAppBar(
       elevation: 10,
@@ -1152,36 +1467,62 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           ),
       ]);
 
-  Widget _keyboardInput() => SizedBox(
-        width: 0,
-        height: 0,
-        child: !_showEdit
-            ? Container()
-            : TextFormField(
-                textInputAction: TextInputAction.newline,
-                autocorrect: false,
-                // Flutter 3.16.9 Android.
-                // `enableSuggestions` causes secure keyboard to be shown.
-                // https://github.com/flutter/flutter/issues/139143
-                // https://github.com/flutter/flutter/issues/146540
-                // enableSuggestions: false,
-                autofocus: true,
-                focusNode: _mobileFocusNode,
-                maxLines: null,
-                controller: _textController,
-                // trick way to make backspace work always
-                keyboardType: TextInputType.multiline,
-                // `onChanged` may be called depending on the input method if this widget is wrapped in
-                // `Focus(onKeyEvent: ..., child: ...)`
-                // For `Backspace` button in the soft keyboard:
-                // en/fr input method:
-                //      1. The button will not trigger `onKeyEvent` if the text field is not empty.
-                //      2. The button will trigger `onKeyEvent` if the text field is empty.
-                // ko/zh/ja input method: the button will trigger `onKeyEvent`
-                //                     and the event will not popup if `KeyEventResult.handled` is returned.
-                onChanged: handleSoftKeyboardInput,
-              ).workaroundFreezeLinuxMint(),
+  Widget _keyboardInput() {
+    if (iosLayout) {
+      return SizedBox.shrink(
+        child: EditableText(
+          key: _iosEditorKey,
+          controller: _iosEditor,
+          focusNode: _mobileFocusNode,
+          style: const TextStyle(color: Colors.transparent),
+          cursorColor: Colors.transparent,
+          backgroundCursorColor: Colors.transparent,
+          showCursor: false,
+          enableInteractiveSelection: false,
+          autocorrect: false,
+          smartDashesType: SmartDashesType.disabled,
+          smartQuotesType: SmartQuotesType.disabled,
+          keyboardType: TextInputType.multiline,
+          textInputAction: TextInputAction.newline,
+          maxLines: null,
+        ),
       );
+    }
+    return SizedBox(
+      width: 0,
+      height: 0,
+      child: !_showEdit
+          ? Container()
+          : TextFormField(
+              textInputAction: TextInputAction.newline,
+              autocorrect: false,
+              // Flutter 3.16.9 Android.
+              // `enableSuggestions` causes secure keyboard to be shown.
+              // https://github.com/flutter/flutter/issues/139143
+              // https://github.com/flutter/flutter/issues/146540
+              // enableSuggestions: false,
+              autofocus: true,
+              focusNode: _mobileFocusNode,
+              maxLines: null,
+              controller: _textController,
+              // trick way to make backspace work always
+              keyboardType: TextInputType.multiline,
+              // `onChanged` may be called depending on the input method if this widget is wrapped in
+              // `Focus(onKeyEvent: ..., child: ...)`
+              // For `Backspace` button in the soft keyboard:
+              // en/fr input method:
+              //      1. The button will not trigger `onKeyEvent` if the text field is not empty.
+              //      2. The button will trigger `onKeyEvent` if the text field is empty.
+              // ko/zh/ja input method: the button will trigger `onKeyEvent`
+              //                     and the event will not popup if `KeyEventResult.handled` is returned.
+              onChanged: (text) {
+                if (inputModel.keyboardInputAllowed) {
+                  _handleNonIOSSoftKeyboardInput(text);
+                }
+              },
+            ).workaroundFreezeLinuxMint(),
+    );
+  }
 
   Widget getBodyForMobile() {
     return Container(
@@ -1320,6 +1661,61 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }();
   }
 
+  Future<void> _withDockTool(Future<void> Function() open) async {
+    final request = _toolRequest;
+    setState(() => _dockToolOpen = true);
+    try {
+      await open();
+    } finally {
+      if (mounted && request == _toolRequest) {
+        setState(() => _dockToolOpen = false);
+      }
+    }
+  }
+
+  Future<void> _showDockDisplay() async {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    setState(() => _showEdit = false);
+    final request = _toolRequest;
+    await showOptions(context, widget.id, gFFI.dialogManager,
+        tag: _toolTag,
+        stillSelected: () => _toolRequest == request,
+        floatingLock: TToggleMenu(
+          child: Text(zh ? '显示悬浮锁' : 'Show floating lock button'),
+          value: _showFloatingLock,
+          onChanged: (value) {
+            if (!mounted || value == null) return;
+            setState(() => _showFloatingLock = value);
+            bind.mainSetLocalOption(
+                key: _floatingLockOption, value: value ? 'Y' : '');
+          },
+        ));
+  }
+
+  Future<void> _showDockMouse() async {
+    if (!_hasInput) return;
+    await gFFI.dialogManager.show(
+        (_, close, ctx) => SessionPanel(
+            title: Localizations.localeOf(ctx).languageCode == 'zh'
+                ? '鼠标与手势'
+                : translate('Mouse mode'),
+            onClose: close,
+            child: SessionGroup(children: [
+              ListenableBuilder(
+                listenable: gFFI.canvasModel,
+                builder: (_, __) => SwitchListTile.adaptive(
+                  title: Text(translate('Lock canvas')),
+                  value: gFFI.canvasModel.locked,
+                  onChanged: (value) => gFFI.canvasModel.setLocked(value),
+                ),
+              ),
+              _gestureHelp(),
+            ])),
+        tag: _toolTag,
+        clickMaskDismiss: true,
+        backDismiss: true);
+  }
+
   Future<void> _showSessionActions(
       List<TTextMenu> android, List<TTextMenu> menus) async {
     final active = sessionId;
@@ -1328,6 +1724,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final displayHidden =
         bind.mainGetBuildinOption(key: kOptionHideToolbarDisplaySettings) ==
             'Y';
+    final privacy = PrivacyModeState.find(widget.id);
     final controls =
         menus.where((m) => !m.sessionAction && !_isCanvasAction(m));
     final session = menus
@@ -1340,7 +1737,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         isScrollControlled: true,
         useSafeArea: true,
         builder: (sheet) {
-          var detail = false;
           void finish([VoidCallback? action]) => Navigator.pop(sheet, action);
           Widget menuTile(TTextMenu menu) => menu.divider
               ? const Divider()
@@ -1356,58 +1752,63 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               menu.onPressed!();
                             }
                           }));
-          return StatefulBuilder(
-              builder: (_, update) => SessionPanel(
-                    title: translate(detail ? 'Control Actions' : 'More'),
-                    onClose: finish,
-                    onBack: detail ? () => update(() => detail = false) : null,
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      SessionGroup(children: [
-                        if (detail)
-                          ...controls.map(menuTile)
-                        else ...[
-                          if (android.isNotEmpty && !gFFI.ffiModel.viewOnly)
-                            ExpansionTile(
-                                title: Text(translate('Mobile Actions')),
-                                leading: const Icon(Icons.phone_android),
-                                children: android.map(menuTile).toList()),
-                          if (controls.isNotEmpty)
-                            ListTile(
-                                leading:
-                                    const Icon(Icons.desktop_windows_outlined),
-                                title: Text(translate('Control Actions')),
-                                trailing: const Icon(Icons.chevron_right),
-                                onTap: () => update(() => detail = true)),
-                          ...session.map(menuTile),
-                          if (isIOS)
-                            ListTile(
-                                leading: const Icon(
-                                    Icons.picture_in_picture_alt_outlined),
-                                title: const Text('进入小窗'),
-                                onTap: () => finish(() => _pip('startPip'))),
-                          ListTile(
-                              leading: const Icon(Icons.expand_more),
-                              title: Text(translate('Hide Toolbar')),
-                              onTap: () => finish(
-                                  () => setState(() => _showBar = false))),
-                        ]
-                      ]),
-                      if (!detail)
-                        SessionGroup(children: [
-                          ListTile(
-                              title: Text(translate('Disconnect'),
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                      fontWeight: FontWeight.w600,
-                                      color: Theme.of(context).brightness ==
-                                              Brightness.dark
-                                          ? const Color(0xffff948c)
-                                          : const Color(0xffc3343f))),
-                              onTap: () =>
-                                  finish(() => clientClose(active, gFFI))),
-                        ]),
-                    ]),
-                  ));
+          final zh = Localizations.localeOf(sheet).languageCode == 'zh';
+          return SessionMorePanel(
+            onClose: finish,
+            onDisplay: displayHidden
+                ? null
+                : () => finish(() => _withDockTool(_showDockDisplay)),
+            onMouse: !hadInput ||
+                    gFFI.ffiModel.isPeerAndroid ||
+                    bind.mainGetBuildinOption(
+                            key: kOptionHideToolbarKeyboardSettings) ==
+                        'Y'
+                ? null
+                : () => finish(() => _withDockTool(_showDockMouse)),
+            mobileActions: android.isNotEmpty && !gFFI.ffiModel.viewOnly
+                ? ExpansionTile(
+                    title: Text(translate('Mobile Actions')),
+                    leading: const Icon(Icons.phone_android),
+                    children: android.map(menuTile).toList())
+                : null,
+            controls: controls.map(menuTile).toList(),
+            tools: [
+              if (hadInput && gFFI.ffiModel.isPeerAndroid)
+                ListTile(
+                    leading: const Icon(Icons.phone_android),
+                    title: Text(zh ? '悬浮导航键' : 'Floating navigation buttons'),
+                    onTap: () => finish(() {
+                          if (_hasInput) {
+                            gFFI.dialogManager
+                                .toggleMobileActionsOverlay(ffi: gFFI);
+                          }
+                        })),
+              ListTile(
+                  leading: const Icon(Icons.chat_bubble_outline_rounded),
+                  title: Text(translate('Chat')),
+                  onTap: () => finish(() => onPressedTextChat(widget.id))),
+              if (!displayHidden &&
+                  _privacyOptions(privacy, context, widget.id).isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.visibility_off_outlined),
+                  title: Text(translate('Privacy mode')),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => finish(() {
+                    final options =
+                        _privacyOptions(privacy, context, widget.id);
+                    if (options.isNotEmpty) {
+                      setPrivacyModeDialog(
+                          gFFI.dialogManager, options, privacy);
+                    }
+                  }),
+                ),
+              ...session.map(menuTile),
+            ],
+            autoPip: _autoPip,
+            onPip: () => finish(() => _pip('startPip')),
+            onHideToolbar: () => finish(() => setState(() => _showBar = false)),
+            onDisconnect: () => finish(() => clientClose(active, gFFI)),
+          );
         });
     if (mounted && active == sessionId && epoch == _connectionEpoch) {
       action?.call();
@@ -1421,6 +1822,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   onPressedTextChat(String id, {bool requestSoftKeyboard = true}) {
+    _dictation?.cancel();
     if (gFFI.chatModel.chatWindowOverlayEntry == null) {
       if (iosLayout) {
         _timer?.cancel();
@@ -1519,6 +1921,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   Widget _gestureHelp() => GestureHelp(
+        scrollWithTwoFingers: iosLayout &&
+            gFFI.canvasModel.locked &&
+            !gFFI.ffiModel.isPeerAndroid,
         touchMode: gFFI.ffiModel.touchMode,
         onTouchModeChange: (t) {
           gFFI.ffiModel.toggleTouchMode();
@@ -1851,13 +2256,47 @@ bool _isCanvasAction(TTextMenu menu) =>
     menu.actionId == kShortcutActionResetCanvas ||
     menu.actionId == kShortcutActionRefresh;
 
-void showOptions(
+Widget? _connectionStatus(BuildContext context) {
+  final model = gFFI.ffiModel;
+  final secure = model.secure;
+  final direct = model.direct;
+  if (secure == null || direct == null) return null;
+  final theme = Theme.of(context);
+  final color = !secure
+      ? theme.colorScheme.error
+      : theme.brightness == Brightness.dark
+          ? const Color(0xff66db9c)
+          : const Color(0xff187445);
+  return Row(mainAxisSize: MainAxisSize.min, children: [
+    Icon(secure ? Icons.lock_outline_rounded : Icons.warning_amber_rounded,
+        size: 14, color: color),
+    const SizedBox(width: 4),
+    Flexible(
+        child: Text(
+      getConnectionText(secure, direct, model.cachedPeerData.streamType),
+      style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w500),
+    )),
+  ]);
+}
+
+List<TToggleMenu> _privacyOptions(
+    RxString state, BuildContext context, String id) {
+  if ((gFFI.ffiModel.pi.features.privacyMode && gFFI.ffiModel.keyboard) ||
+      state.isNotEmpty) {
+    return toolbarPrivacyMode(state, context, id, gFFI);
+  }
+  return [];
+}
+
+Future<void> showOptions(
     BuildContext context, String id, OverlayDialogManager dialogManager,
-    {String? tag, bool Function()? stillSelected}) async {
+    {String? tag,
+    bool Function()? stillSelected,
+    TToggleMenu? floatingLock}) async {
   final activeSession = gFFI.sessionId;
   var displays = <Widget>[];
   final pi = gFFI.ffiModel.pi;
-  final image = gFFI.ffiModel.getConnectionImageText();
+  final image = iosLayout ? null : gFFI.ffiModel.getConnectionImageText();
   if (image != null) {
     displays.add(Padding(padding: const EdgeInsets.only(top: 8), child: image));
   }
@@ -1931,13 +2370,9 @@ void showOptions(
             onChanged: (value) => gFFI.canvasModel.setLocked(value == true)));
   }
 
-  List<TToggleMenu> privacyModeList = [];
-  if ((gFFI.ffiModel.pi.features.privacyMode && gFFI.ffiModel.keyboard) ||
-      privacyModeState.isNotEmpty) {
-    privacyModeList = toolbarPrivacyMode(privacyModeState, context, id, gFFI);
-    if (privacyModeList.length == 1) {
-      displayToggles.add(privacyModeList[0]);
-    }
+  final privacyModeList = _privacyOptions(privacyModeState, context, id);
+  if (privacyModeList.length == 1) {
+    displayToggles.add(privacyModeList[0]);
   }
 
   if (!context.mounted ||
@@ -1946,7 +2381,7 @@ void showOptions(
   final canvasActions = iosLayout
       ? toolbarControls(context, id, gFFI).where(_isCanvasAction)
       : const <TTextMenu>[];
-  dialogManager.show((setState, close, context) {
+  await dialogManager.show((setState, close, context) {
     var viewStyle =
         (viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '').obs;
     var imageQuality =
@@ -2055,6 +2490,7 @@ void showOptions(
     if (iosLayout) {
       return SessionPanel(
           title: translate('Display Settings'),
+          titleTrailing: _connectionStatus(context),
           onClose: close,
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             if (displays.isNotEmpty)
@@ -2063,6 +2499,7 @@ void showOptions(
                   child: Column(children: displays)),
             SessionGroup(children: [
               toggle(displayToggles.first),
+              if (floatingLock != null) toggle(floatingLock),
               if (viewStyleRadios.isNotEmpty) scaleControls,
             ]),
             if (imageQualityRadios.isNotEmpty ||

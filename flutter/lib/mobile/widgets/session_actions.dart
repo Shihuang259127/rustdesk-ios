@@ -32,7 +32,10 @@ class Chord {
     'up': 'VK_UP',
     'down': 'VK_DOWN',
     'home': 'VK_HOME',
-    'end': 'VK_END'
+    'end': 'VK_END',
+    'insert': 'VK_INSERT',
+    'pageup': 'VK_PRIOR',
+    'pagedown': 'VK_NEXT'
   };
   static Chord? parse(String text) {
     final parts = text.toLowerCase().split('+').map((e) => e.trim()).toList();
@@ -57,6 +60,7 @@ class SessionActions {
   final actions = [QuickAction.voice, QuickAction.lock, QuickAction.settings];
   final keys = ['Ctrl + C', 'Ctrl + V', 'Ctrl + S'];
   bool dock = false, autoPip = false;
+  bool liveDictation = true;
   Offset position = const Offset(.97, .62);
   SessionActions([String raw = '']) {
     if (raw.isEmpty) {
@@ -67,6 +71,7 @@ class SessionActions {
       final data = jsonDecode(raw);
       if (data is! Map) return;
       dock = data['dock'] == true;
+      liveDictation = data['liveDictation'] != false;
       autoPip = data.containsKey('auto') ? data['auto'] == true : iosLayout;
       for (var i = 0; i < 3; i++) {
         final v = data['a$i'];
@@ -85,6 +90,7 @@ class SessionActions {
   }
   String encode() => jsonEncode({
         'auto': autoPip,
+        if (!liveDictation) 'liveDictation': false,
         'dock': dock,
         'x': position.dx,
         'y': position.dy,
@@ -167,17 +173,11 @@ class _ButtonState extends State<SessionButton> {
 }
 
 Future<SessionActions?> editSessionActions(
-    BuildContext context, SessionActions current,
-    {required bool ios}) async {
+    BuildContext context, SessionActions current) async {
   final draft = SessionActions(current.encode());
   final form = GlobalKey<FormState>();
   return showModalBottomSheet<SessionActions>(
       context: context,
-      backgroundColor: ios ? iosPaper(context) : null,
-      shape: ios
-          ? const RoundedRectangleBorder(
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24)))
-          : null,
       isScrollControlled: true,
       useSafeArea: true,
       builder: (ctx) => StatefulBuilder(
@@ -190,82 +190,43 @@ Future<SessionActions?> editSessionActions(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (ios) ...[
-                          Row(children: [
-                            const Expanded(
-                                child: Text('管理与自定义',
-                                    style: TextStyle(
-                                        fontSize: 19,
-                                        fontWeight: FontWeight.w600))),
-                            IconButton(
-                                icon: const Icon(Icons.expand_more_rounded),
-                                onPressed: () => Navigator.pop(ctx)),
-                          ]),
-                          const Text('Ctrl / Shift / Alt / Win + 字母、数字或功能键'),
-                          const SizedBox(height: 16),
-                        ] else
-                          Text('自定义快捷按钮',
-                              style: Theme.of(ctx).textTheme.titleLarge),
+                        Text('自定义快捷按钮',
+                            style: Theme.of(ctx).textTheme.titleLarge),
                         for (var i = 0; i < 3; i++) ...[
-                          if (!ios)
-                            DropdownButtonFormField<QuickAction>(
-                                value: draft.actions[i],
-                                decoration: InputDecoration(
-                                    labelText: const ['单击', '双击', '长按'][i]),
-                                items: [
-                                  for (final a in QuickAction.values)
-                                    DropdownMenuItem(
-                                        value: a, child: Text(a.title))
-                                ],
-                                onChanged: (a) {
-                                  if (a != null) {
-                                    refresh(() => draft.actions[i] = a);
-                                  }
-                                }),
-                          if (ios || draft.actions[i] == QuickAction.shortcut)
+                          DropdownButtonFormField<QuickAction>(
+                              value: draft.actions[i],
+                              decoration: InputDecoration(
+                                  labelText: const ['单击', '双击', '长按'][i]),
+                              items: [
+                                for (final a in QuickAction.values)
+                                  DropdownMenuItem(
+                                      value: a, child: Text(a.title))
+                              ],
+                              onChanged: (a) {
+                                if (a != null) {
+                                  refresh(() => draft.actions[i] = a);
+                                }
+                              }),
+                          if (draft.actions[i] == QuickAction.shortcut)
                             TextFormField(
                                 key: ValueKey(i),
                                 initialValue: draft.keys[i],
                                 maxLength: 48,
-                                decoration: ios
-                                    ? InputDecoration(
-                                        filled: true,
-                                        fillColor: iosCard(ctx),
-                                        counterText: '',
-                                        prefixIcon: Icon(
-                                            Icons.keyboard_command_key,
-                                            color: iosAccent(ctx),
-                                            size: 20),
-                                        hintText: 'Ctrl + Shift + S',
-                                        border: OutlineInputBorder(
-                                            borderSide: BorderSide.none,
-                                            borderRadius:
-                                                BorderRadius.circular(14)))
-                                    : const InputDecoration(
-                                        hintText: 'Ctrl + Shift + S',
-                                        helperText:
-                                            'Ctrl / Shift / Alt / Win + 字母、数字或功能键'),
+                                decoration: const InputDecoration(
+                                    hintText: 'Ctrl + Shift + S',
+                                    helperText:
+                                        'Ctrl / Shift / Alt / Win + 字母、数字或功能键'),
                                 validator: (s) => Chord.parse(s ?? '') == null
                                     ? '请输入有效组合键'
                                     : null,
                                 onChanged: (s) => draft.keys[i] = s),
-                          if (ios) const SizedBox(height: 10),
                         ],
-                        if (!ios)
-                          SwitchListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: const Text('收起到右侧'),
-                              value: draft.dock,
-                              onChanged: (v) => refresh(() => draft.dock = v)),
+                        SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('收起到右侧'),
+                            value: draft.dock,
+                            onChanged: (v) => refresh(() => draft.dock = v)),
                         FilledButton(
-                            style: ios
-                                ? FilledButton.styleFrom(
-                                    backgroundColor: iosPrimary(ctx),
-                                    minimumSize: const Size(0, 48),
-                                    shape: RoundedRectangleBorder(
-                                        borderRadius:
-                                            BorderRadius.circular(14)))
-                                : null,
                             onPressed: () {
                               if (form.currentState!.validate()) {
                                 Navigator.pop(ctx, draft);
@@ -332,7 +293,7 @@ class _DictationState extends State<DictationSheet>
   void fallback() {
     if (mounted) {
       stop();
-      setState(() => hint = '设备听写不可用，请点文本框使用键盘麦克风。');
+      setState(() => hint = '本机听写不可用，请检查麦克风、语音识别权限和设备支持。');
     }
   }
 
@@ -364,36 +325,69 @@ class _DictationState extends State<DictationSheet>
   }
 
   @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(
-          20, 16, 20, 24 + MediaQuery.viewInsetsOf(context).bottom),
-      child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+  Widget build(BuildContext context) {
+    final inset = MediaQuery.viewInsetsOf(context).bottom;
+    final content = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.ios)
+            TextButton.icon(
+                onPressed: listening ? stop : start,
+                icon: Icon(listening ? Icons.stop_circle : Icons.mic),
+                label: Text(listening ? '停止听写' : '开始听写'))
+          else
             Text('语音输入', style: Theme.of(context).textTheme.titleLarge),
-            if (widget.ios)
-              TextButton.icon(
-                  onPressed: listening ? stop : start,
-                  icon: Icon(listening ? Icons.stop_circle : Icons.mic),
-                  label: Text(listening ? '停止听写' : '开始听写')),
-            TextField(
-                controller: draft,
-                autofocus: !widget.ios,
-                readOnly: listening,
-                minLines: 2,
-                maxLines: 5,
-                decoration: const InputDecoration(
-                    hintText: '可用手机键盘的麦克风听写', border: OutlineInputBorder())),
-            Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(hint ?? '请先选中电脑输入框。确认后只发送文字，不自动按回车。')),
-            FilledButton(
-                onPressed: () {
-                  if (draft.text.trim().isEmpty) return;
-                  stop();
-                  Navigator.pop(context, draft.text);
-                },
-                child: const Text('发送到电脑'))
-          ]));
+          TextField(
+              controller: draft,
+              autofocus: !widget.ios,
+              canRequestFocus: !listening,
+              readOnly: listening,
+              minLines: 2,
+              maxLines: 5,
+              decoration: widget.ios
+                  ? InputDecoration(
+                      hintText: listening ? '听写文字会显示在这里' : '点「开始听写」继续',
+                      filled: true,
+                      fillColor: iosCard(context),
+                      border: const OutlineInputBorder(
+                          borderSide: BorderSide.none,
+                          borderRadius: BorderRadius.all(
+                              Radius.circular(iosControlRadius))))
+                  : const InputDecoration(
+                      hintText: '可用手机键盘的麦克风听写', border: OutlineInputBorder())),
+          Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(hint ??
+                  (widget.ios
+                      ? '请先选中电脑输入框。发送文字后不会自动回车。'
+                      : '请先选中电脑输入框。确认后只发送文字，不自动按回车。'))),
+          FilledButton(
+              style: widget.ios
+                  ? FilledButton.styleFrom(
+                      backgroundColor: iosPrimary(context),
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(0, 48),
+                      shape: RoundedRectangleBorder(
+                          borderRadius:
+                              BorderRadius.circular(iosControlRadius)))
+                  : null,
+              onPressed: () {
+                if (draft.text.trim().isEmpty) return;
+                stop();
+                Navigator.pop(context, draft.text);
+              },
+              child: const Text('发送到电脑'))
+        ]);
+    if (widget.ios) {
+      return Padding(
+          padding: EdgeInsets.only(bottom: inset),
+          child: SessionPanel(
+              title: QuickAction.voice.title,
+              onClose: () => Navigator.pop(context),
+              child: content));
+    }
+    return SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(20, 16, 20, 24 + inset), child: content);
+  }
 }
