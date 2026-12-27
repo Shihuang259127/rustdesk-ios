@@ -2370,7 +2370,17 @@ class CanvasModel with ChangeNotifier {
   static double get bottomToEdge =>
       isDesktop ? windowBorderWidth + kDragToResizeAreaPadding.bottom : 0;
 
+  // iOS lays the keyboard and dock outside the remote canvas. The window
+  // insets alone cannot describe the remaining area (e.g. the Fn panel).
+  Size? _mobileViewport;
+  void setMobileViewport(Size viewport) {
+    _mobileViewport = viewport;
+    _size = viewport;
+  }
+
   Size getSize() {
+    final viewport = _mobileViewport;
+    if (viewport != null) return viewport;
     final mediaData = MediaQueryData.fromView(ui.window);
     final size = mediaData.size;
     // If minimized, w or h may be negative here.
@@ -2814,6 +2824,7 @@ class CanvasModel with ChangeNotifier {
     _y = 0;
     _scale = 1.0;
     _locked = false;
+    _mobileViewport = null;
     _lastViewStyle = ViewStyle.defaultViewStyle();
     _timerMobileFocusCanvasCursor?.cancel();
     _timerMobileRestoreCanvasOffset?.cancel();

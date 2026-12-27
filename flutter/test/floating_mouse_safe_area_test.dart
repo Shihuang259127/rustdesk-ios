@@ -1,12 +1,27 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
+import 'package:flutter_hbb/mobile/widgets/ios_mouse_bar.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _Input extends Fake implements InputModel {}
+class _Input extends Fake implements InputModel {
+  final events = <String>[];
+
+  @override
+  Future<void> tapDown(MouseButtons button) async =>
+      events.add('down ${button.name}');
+  @override
+  Future<void> tapUp(MouseButtons button) async =>
+      events.add('up ${button.name}');
+  @override
+  Future<void> tap(MouseButtons button) async =>
+      events.add('tap ${button.name}');
+  @override
+  Future<void> scroll(int y) async => events.add('wheel $y');
+}
 
 class _FFI extends Fake implements FFI {}
 
@@ -25,6 +40,41 @@ class _Binding extends Fake implements RustdeskImpl {
 }
 
 void main() {
+  testWidgets(
+      'iOS mouse bar isolates wheel, releases held buttons and respects permissions',
+      (tester) async {
+    final input = _Input();
+    bool allowed = true;
+    Offset moved = Offset.zero;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: IosMouseBar(
+                input: input,
+                canSend: () => allowed,
+                onMove: (value) => moved += value))));
+    final left = find.bySemanticsLabel('Left click');
+    final right = find.bySemanticsLabel('Right click');
+    final wheel = find.bySemanticsLabel('Scroll wheel');
+    expect(tester.getSize(left), const Size.square(44));
+    final drag = await tester.startGesture(tester.getCenter(left));
+    await drag.moveBy(const Offset(10, 4));
+    await drag.cancel();
+    expect(moved, const Offset(10, 4));
+    expect(input.events, ['down left', 'up left']);
+    final scroll = await tester.startGesture(tester.getCenter(wheel));
+    await scroll.moveBy(const Offset(0, 21));
+    await scroll.up();
+    await tester.tap(wheel);
+    expect(input.events.skip(2), ['wheel -1', 'wheel -1', 'tap wheel']);
+    allowed = false;
+    await tester.tap(right);
+    expect(input.events.length, 5);
+    allowed = true;
+    await tester.startGesture(tester.getCenter(right));
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(input.events.skip(5), ['down right', 'up right']);
+  });
+
   // https://github.com/rustdesk/rustdesk/issues/17517
   testWidgets('the wheel stays on screen beside a landscape cutout',
       (tester) async {

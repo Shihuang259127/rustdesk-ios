@@ -14,6 +14,7 @@ import 'package:visibility_detector/visibility_detector.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../common.dart';
+import '../../mobile/widgets/mobile_surface.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import 'peer_card.dart';
@@ -264,13 +265,33 @@ class _PeersViewState extends State<_PeersView>
             // Continuous rebuilds of `ListView.builder` will cause memory leak.
             // Simple demo can reproduce this issue.
             final Widget child = Obx(() => stateGlobal.isPortrait.isTrue
-                ? ListView.builder(
-                    itemCount: peers.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      return buildOnePeer(peers[index], true).marginOnly(
-                          top: index == 0 ? 0 : space / 2, bottom: space / 2);
-                    },
-                  )
+                ? iosLayout
+                    ? LayoutBuilder(builder: (context, box) {
+                        final scale =
+                            MediaQuery.textScalerOf(context).scale(14) / 14;
+                        return GridView.builder(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: (box.maxWidth / (140 * scale))
+                                .floor()
+                                .clamp(1, 4),
+                            mainAxisExtent: 88 + 74 * scale,
+                            mainAxisSpacing: 10,
+                            crossAxisSpacing: 10,
+                          ),
+                          itemCount: peers.length,
+                          itemBuilder: (_, i) => buildOnePeer(peers[i], true),
+                        );
+                      })
+                    : ListView.builder(
+                        itemCount: peers.length,
+                        itemBuilder: (BuildContext context, int index) {
+                          return buildOnePeer(peers[index], true).marginOnly(
+                              top: index == 0 ? 0 : space / 2,
+                              bottom: space / 2);
+                        },
+                      )
                 : peerCardUiType.value == PeerUiType.list
                     ? ListView.builder(
                         controller: _scrollController,

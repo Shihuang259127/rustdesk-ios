@@ -3,6 +3,27 @@ import Flutter
 import Speech
 import UIKit
 
+// AVKit needs an inline video source attached to the current window, including
+// after rotation or resizing an iPad scene. Flutter still draws the foreground.
+private final class DesktopVideoView: UIView {
+  override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+
+  func prepareLayer() throws -> AVSampleBufferDisplayLayer {
+    let clock = CMClockGetHostTimeClock()
+    var timebase: CMTimebase?
+    guard let video = layer as? AVSampleBufferDisplayLayer,
+          CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: clock,
+                                          timebaseOut: &timebase) == noErr,
+          let timeline = timebase,
+          CMTimebaseSetTime(timeline, time: CMClockGetTime(clock)) == noErr,
+          CMTimebaseSetRate(timeline, rate: 1) == noErr
+      else { throw NSError(domain: "PiP", code: 2) }
+    video.controlTimebase = timeline
+    video.videoGravity = .resizeAspect
+    return video
+  }
+}
+
 // Rust lends a BGRA frame on the decoder thread. Bound the work to one
 // outstanding sample and never retain or dispatch the borrowed address.
 private final class DesktopFrames {
@@ -11,7 +32,8 @@ private final class DesktopFrames {
   private var generation: UInt64 = 0
   private var deadline: CFTimeInterval = 0
   private var pending = false
-  private var live = false
+  enum Mode { case inline, live, paused }
+  private var mode: Mode = .inline
   private weak var output: AVSampleBufferDisplayLayer?
 
   func connect(_ layer: AVSampleBufferDisplayLayer?, session: String) {
@@ -20,6 +42,7 @@ private final class DesktopFrames {
     generation &+= 1
     let token = generation
     deadline = 0
+    mode = .inline
     output = layer
     lock.unlock()
     if layer != nil {
@@ -32,9 +55,9 @@ private final class DesktopFrames {
     }
   }
 
-  func setLive(_ value: Bool) {
+  func setMode(_ value: Mode) {
     lock.lock()
-    live = value
+    mode = value
     deadline = 0
     lock.unlock()
   }
@@ -45,18 +68,19 @@ private final class DesktopFrames {
           size == width * height * 4 else { return }
     let now = CACurrentMediaTime()
     lock.lock()
-    guard token == generation, !pending, now >= deadline else { lock.unlock(); return }
+    guard token == generation, mode != .paused, !pending, now >= deadline else { lock.unlock(); return }
     pending = true
-    deadline = now + (live ? 1.0 / 12 : 1.0)
+    deadline = now + (mode == .live ? 1.0 / 12 : 1.0)
     lock.unlock()
     let sample = copyFrame(bytes, width, height)
     DispatchQueue.main.async {
       self.lock.lock()
       self.pending = false
-      let target = self.generation == token ? self.output : nil
+      let target = self.generation == token && self.mode != .paused ? self.output : nil
       self.lock.unlock()
       guard let target = target, let sample = sample else { return }
-      if target.status == .failed { target.flush() }
+      if target.status == .failed || target.requiresFlushToResumeDecoding ||
+          !target.isReadyForMoreMediaData { target.flush() }
       if target.isReadyForMoreMediaData { target.enqueue(sample) }
     }
   }
@@ -85,7 +109,8 @@ private final class DesktopFrames {
     guard CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: pixel,
             formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sample) == noErr,
           let sample = sample else { return nil }
-    if let list = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) {
+    if let list = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
+       CFArrayGetCount(list) > 0 {
       let item = unsafeBitCast(CFArrayGetValueAtIndex(list, 0), to: CFMutableDictionary.self)
       CFDictionarySetValue(item, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
                            Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
@@ -101,8 +126,11 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   private var channel: FlutterMethodChannel?
   private var pipEvents: FlutterMethodChannel?
   private var preview: AVPictureInPictureController?
-  private var display: AVSampleBufferDisplayLayer?
+  private var videoView: DesktopVideoView?
   private var possible: NSKeyValueObservation?
+  private var startTimeout: DispatchWorkItem?
+  private var paused = false
+  private var wasBackgrounded = false
   private var session = ""
   private var auto = false
   private let audio = AVAudioSession.sharedInstance()
@@ -113,7 +141,9 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   private var attempt = 0
 
   func attach(to host: FlutterViewController) {
+    if self.host !== host { closePreview() }
     self.host = host
+    channel?.setMethodCallHandler(nil)
     pipEvents = FlutterMethodChannel(name: "rustdesk/pip-events", binaryMessenger: host.binaryMessenger)
     channel = FlutterMethodChannel(name: "rustdesk/mobile-session", binaryMessenger: host.binaryMessenger)
     channel?.setMethodCallHandler { [weak self] call, result in
@@ -122,7 +152,8 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
       let id = args?["session"] as? String ?? ""
       switch call.method {
       case "configurePip", "startPip":
-        guard !id.isEmpty else { result(false); return }
+        guard !id.isEmpty, AVPictureInPictureController.isPictureInPictureSupported()
+          else { result(false); return }
         do {
           try self.configure(id, automatic: args?["auto"] as? Bool ?? false)
           if call.method == "startPip" { self.startWhenReady() }
@@ -139,36 +170,59 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
       default: result(FlutterMethodNotImplemented)
       }
     }
-    NotificationCenter.default.addObserver(self, selector: #selector(background),
+    let center = NotificationCenter.default
+    center.removeObserver(self)
+    center.addObserver(self, selector: #selector(background),
       name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(self, selector: #selector(foreground),
+      name: UIApplication.didBecomeActiveNotification, object: nil)
   }
 
   @objc private func background() {
+    wasBackgrounded = true
     stopListening()
     channel?.invokeMethod("finished", arguments: nil)
+  }
+
+  @objc private func foreground() {
+    guard wasBackgrounded else { return }
+    wasBackgrounded = false
+    guard let controller = preview else { return }
+    if controller.isPictureInPictureActive {
+      controller.stopPictureInPicture()
+    } else {
+      refreshFrame()
+    }
+  }
+
+  private func refreshFrame() {
+    guard !session.isEmpty, !paused else { return }
+    pipEvents?.invokeMethod("pipRefresh", arguments: session)
   }
 
   private func updateAudio() throws {
     if engine != nil {
       try audio.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .mixWithOthers])
+    } else if preview != nil {
+      try audio.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
     } else {
-      try audio.setCategory(preview == nil ? .ambient : .playback, mode: .default, options: [.mixWithOthers])
+      try audio.setCategory(.ambient)
     }
     if engine != nil || preview != nil { try audio.setActive(true) }
   }
 
   private func configure(_ id: String, automatic: Bool) throws {
-    guard AVPictureInPictureController.isPictureInPictureSupported(), let window = host?.view.window
-      else { throw NSError(domain: "PiP", code: 1) }
-    if session != id || preview == nil {
+    guard let window = host?.view.window else { throw NSError(domain: "PiP", code: 1) }
+    if session != id || preview == nil || videoView?.window !== window {
       closePreview()
       session = id
-      let layer = AVSampleBufferDisplayLayer()
-      layer.frame = window.bounds
-      layer.videoGravity = .resizeAspect
-      // Keep the source attached behind Flutter, without covering local controls.
-      window.layer.insertSublayer(layer, at: 0)
-      display = layer
+      let view = DesktopVideoView(frame: window.bounds)
+      view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      view.isUserInteractionEnabled = false
+      view.accessibilityElementsHidden = true
+      let layer = try view.prepareLayer()
+      window.insertSubview(view, at: 0)
+      videoView = view
       let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer, playbackDelegate: self)
       let controller = AVPictureInPictureController(contentSource: source)
       controller.delegate = self
@@ -176,65 +230,110 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
       preview = controller
       try updateAudio()
       DesktopFrames.shared.connect(layer, session: id)
+    } else if engine == nil {
+      try updateAudio()
     }
     auto = automatic
     preview?.canStartPictureInPictureAutomaticallyFromInline = automatic
+    preview?.invalidatePlaybackState()
   }
 
   private func startWhenReady() {
-    guard let controller = preview, !controller.isPictureInPictureActive else { return }
+    guard let controller = preview, !controller.isPictureInPictureActive, startTimeout == nil else { return }
+    let timeout = DispatchWorkItem { [weak self, weak controller] in
+      guard let self = self, let controller = controller, self.preview === controller,
+            !controller.isPictureInPictureActive else { return }
+      self.startFailed()
+    }
+    startTimeout = timeout
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: timeout)
     possible = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] value, _ in
       guard value.isPictureInPicturePossible else { return }
       DispatchQueue.main.async {
-        guard let self = self, self.preview === value, self.possible != nil else { return }
+        guard let self = self, self.preview === value, self.possible != nil,
+              value.isPictureInPicturePossible, !value.isPictureInPictureActive else { return }
         self.possible = nil
         value.startPictureInPicture()
       }
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self, weak controller] in
-      guard let self = self, self.preview === controller, self.possible != nil else { return }
-      self.possible = nil
-      if !self.auto { self.closePreview() }
-      self.pipEvents?.invokeMethod("pipFailed", arguments: nil)
-    }
+  }
+
+  private func cancelStart() {
+    possible = nil
+    startTimeout?.cancel()
+    startTimeout = nil
+  }
+
+  private func startFailed() {
+    cancelStart()
+    paused = false
+    DesktopFrames.shared.setMode(.inline)
+    pipEvents?.invokeMethod("pipFailed", arguments: session)
+    if !auto { closePreview() }
   }
 
   private func closePreview() {
-    possible = nil
+    guard !session.isEmpty || preview != nil else { return }
+    cancelStart()
     DesktopFrames.shared.connect(nil, session: "")
-    DesktopFrames.shared.setLive(false)
     preview?.delegate = nil
+    preview?.canStartPictureInPictureAutomaticallyFromInline = false
     preview?.stopPictureInPicture()
+    preview?.contentSource = nil
     preview = nil
-    display?.flushAndRemoveImage()
-    display?.removeFromSuperlayer()
-    display = nil
+    (videoView?.layer as? AVSampleBufferDisplayLayer)?.flushAndRemoveImage()
+    videoView?.removeFromSuperview()
+    videoView = nil
+    paused = false
+    auto = false
     session = ""
     do { try updateAudio() } catch { NSLog("PiP audio restore failed: %@", error.localizedDescription) }
   }
 
   func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
-    DesktopFrames.shared.setLive(true)
+    guard preview === controller else { return }
+    possible = nil
+    paused = false
+    DesktopFrames.shared.setMode(.live)
+    refreshFrame()
+  }
+  func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+    guard preview === controller else { return }
+    cancelStart()
+    refreshFrame()
   }
   func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
-    DesktopFrames.shared.setLive(false)
+    guard preview === controller else { return }
+    cancelStart()
+    paused = false
+    DesktopFrames.shared.setMode(.inline)
+    controller.invalidatePlaybackState()
+    if UIApplication.shared.applicationState != .background { refreshFrame() }
     if !auto { closePreview() }
   }
   func pictureInPictureController(_ controller: AVPictureInPictureController,
     failedToStartPictureInPictureWithError error: Error) {
-    DesktopFrames.shared.setLive(false)
-    if !auto { closePreview() }
-    pipEvents?.invokeMethod("pipFailed", arguments: nil)
+    guard preview === controller else { return }
+    NSLog("PiP could not start: %@", error.localizedDescription)
+    startFailed()
   }
   func pictureInPictureController(_ controller: AVPictureInPictureController,
     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
-    completionHandler(host?.view.window != nil)
+    completionHandler(preview === controller && host?.view.window != nil)
   }
-  func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {}
+  func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
+    guard preview === controller else { return }
+    paused = !playing
+    DesktopFrames.shared.setMode(playing ? .live : .paused)
+    if playing { refreshFrame() }
+    controller.invalidatePlaybackState()
+  }
   func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
-    CMTimeRange(start: .zero, duration: .positiveInfinity)
+    preview === controller ? CMTimeRange(start: .zero, duration: .positiveInfinity) : .invalid
   }
-  func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool { false }
+  func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool {
+    preview !== controller || paused
+  }
   func pictureInPictureController(_ controller: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
   func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval skipInterval: CMTime,
     completion: @escaping () -> Void) { completion() }

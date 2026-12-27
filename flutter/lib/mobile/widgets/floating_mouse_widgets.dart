@@ -43,9 +43,11 @@ Size _getSafeAreaSize(BuildContext context) {
 
 class FloatingMouseWidgets extends StatefulWidget {
   final FFI ffi;
+  final bool keyboardOpen;
   const FloatingMouseWidgets({
     super.key,
     required this.ffi,
+    this.keyboardOpen = false,
   });
 
   @override
@@ -83,7 +85,8 @@ class _FloatingMouseWidgetsState extends State<FloatingMouseWidgets> {
   @override
   Widget build(BuildContext context) {
     final virtualMouseMode = _virtualMouseMode;
-    if (!virtualMouseMode.showVirtualMouse) {
+    if (!virtualMouseMode.showVirtualMouse ||
+        (widget.keyboardOpen && !virtualMouseMode.showVirtualJoystick)) {
       return const Offstage();
     }
     return Stack(

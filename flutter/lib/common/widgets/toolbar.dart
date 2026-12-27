@@ -159,11 +159,15 @@ class TTextMenu {
   Widget? trailingIcon;
   bool divider;
   final String? actionId;
+  // Present session-level actions separately from remote device controls.
+  final IconData? sessionIcon;
+  bool get sessionAction => sessionIcon != null;
   TTextMenu(
       {required this.child,
       required this.onPressed,
       this.trailingIcon,
       this.divider = false,
+      this.sessionIcon,
       this.actionId});
 
   Widget getChild() {
@@ -449,6 +453,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   final ffiModel = ffi.ffiModel;
   final pi = ffiModel.pi;
   final perms = ffiModel.permissions;
+  bool allowInput() => ffiModel.keyboard && (!isIOS || !ffiModel.viewOnly);
   final sessionId = ffi.sessionId;
   final isDefaultConn = ffi.connType == ConnType.defaultConn;
   final isWaylandPeer = pi.platform == kPeerPlatformLinux && pi.isWayland;
@@ -467,7 +472,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   List<TTextMenu> v = [];
   // elevation
   if (isDefaultConn &&
-      perms['keyboard'] != false &&
+      allowInput() &&
       ffi.elevationModel.showRequestMenu) {
     v.add(
       TTextMenu(
@@ -478,7 +483,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   }
   // osPassword
   if (isDefaultConn &&
-      perms['keyboard'] != false &&
+      allowInput() &&
       bind.mainGetBuildinOption(key: kOptionHideToolbarOsPassword) != 'Y') {
     v.add(
       TTextMenu(
@@ -506,7 +511,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   // paste
   if (isDefaultConn &&
       pi.platform != kPeerPlatformAndroid &&
-      perms['keyboard'] != false &&
+      allowInput() &&
       bind.mainGetBuildinOption(key: kOptionHideToolbarSendClipboardKeystrokes) !=
           'Y') {
     v.add(TTextMenu(
@@ -517,6 +522,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
                 Future<void> sendClipboardKeystrokes() async {
                   ClipboardData? data =
                       await Clipboard.getData(Clipboard.kTextPlain);
+                  if (isIOS && (!allowInput() || sessionId != ffi.sessionId)) return;
                   if (data != null && data.text != null) {
                     bind.sessionInputString(
                         sessionId: sessionId, value: data.text ?? "");
@@ -634,6 +640,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   if (isDefaultConn && !bind.isDisableAccount()) {
     v.add(
       TTextMenu(
+          sessionIcon: Icons.edit_note_rounded,
           child: Text(translate('Note')),
           onPressed: () async {
             bool isLogin =
@@ -742,17 +749,21 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
             Text(translate(ffi.recordingModel.start
                 ? 'Stop session recording'
                 : 'Start session recording')),
-            Padding(
-              padding: EdgeInsets.only(left: 12),
-              child: Icon(
-                  ffi.recordingModel.start
-                      ? Icons.pause_circle_filled
-                      : Icons.videocam_outlined,
-                  color: MyTheme.accent),
-            )
+            if (!isIOS)
+              Padding(
+                padding: EdgeInsets.only(left: 12),
+                child: Icon(
+                    ffi.recordingModel.start
+                        ? Icons.pause_circle_filled
+                        : Icons.videocam_outlined,
+                    color: MyTheme.accent),
+              )
           ],
         ),
         onPressed: () => ffi.recordingModel.toggle(),
+        sessionIcon: ffi.recordingModel.start
+            ? Icons.stop_circle_outlined
+            : Icons.videocam_outlined,
         actionId: kShortcutActionToggleRecording));
   }
 
@@ -804,6 +815,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   // fingerprint
   if (!(isDesktop || isWebDesktop)) {
     v.add(TTextMenu(
+      sessionIcon: Icons.fingerprint_rounded,
       child: Text(translate('Copy Fingerprint')),
       onPressed: () => onCopyFingerprint(FingerprintState.find(id).value),
     ));

@@ -435,8 +435,11 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.window.onPlatformBrightnessChanged = () {
       final userPreference = MyTheme.getThemeModePreference();
+      // Keep MediaQuery current when switching back to Follow System on iOS.
+      if (isIOS || userPreference == ThemeMode.system) {
+        WidgetsBinding.instance.handlePlatformBrightnessChanged();
+      }
       if (userPreference != ThemeMode.system) return;
-      WidgetsBinding.instance.handlePlatformBrightnessChanged();
       final systemIsDark =
           WidgetsBinding.instance.platformDispatcher.platformBrightness ==
               Brightness.dark;

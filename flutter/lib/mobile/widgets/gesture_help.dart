@@ -4,6 +4,7 @@ import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:get/get.dart';
 import 'package:toggle_switch/toggle_switch.dart';
+import 'mobile_surface.dart';
 
 class GestureIcons {
   static const String _family = 'gestureicons';
@@ -75,6 +76,25 @@ class _GestureHelpState extends State<GestureHelp> {
 
   @override
   Widget build(BuildContext context) {
+    void changeMode(int? index) {
+      setState(() {
+        if (_selectedIndex != index) {
+          _selectedIndex = index ?? 0;
+          _touchMode = index == 0 ? false : true;
+          widget.onTouchModeChange(_touchMode);
+          // Exit relative mouse mode when switching to touch mode
+          _exitRelativeMouseModeIf(_touchMode);
+        }
+      });
+    }
+
+    Future<void> toggleMouse() async {
+      await _virtualMouseMode.toggleVirtualMouse();
+      if (!mounted) return;
+      _exitRelativeMouseModeIf(!_virtualMouseMode.showVirtualMouse);
+      setState(() {});
+    }
+
     final size = MediaQuery.of(context).size;
     final space = 12.0;
     var width = size.width - 2 * space;
@@ -94,62 +114,50 @@ class _GestureHelpState extends State<GestureHelp> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      ToggleSwitch(
-                        initialLabelIndex: _selectedIndex,
-                        activeFgColor: Colors.white,
-                        inactiveFgColor: Colors.white60,
-                        activeBgColor: [MyTheme.accent],
-                        inactiveBgColor: Theme.of(context).hintColor,
-                        totalSwitches: 2,
-                        minWidth: 150,
-                        fontSize: 15,
-                        iconSize: 18,
-                        labels: [
+                      if (iosLayout)
+                        SessionSegments(labels: [
                           translate("Mouse mode"),
                           translate("Touch mode")
-                        ],
-                        icons: [Icons.mouse, Icons.touch_app],
-                        onToggle: (index) {
-                          setState(() {
-                            if (_selectedIndex != index) {
-                              _selectedIndex = index ?? 0;
-                              _touchMode = index == 0 ? false : true;
-                              widget.onTouchModeChange(_touchMode);
-                              // Exit relative mouse mode when switching to touch mode
-                              _exitRelativeMouseModeIf(_touchMode);
-                            }
-                          });
-                        },
-                      ),
-                      Transform.translate(
-                        offset: const Offset(-10.0, 0.0),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Checkbox(
-                              value: _virtualMouseMode.showVirtualMouse,
-                              onChanged: (value) async {
-                                if (value == null) return;
-                                await _virtualMouseMode.toggleVirtualMouse();
-                                // Exit relative mouse mode when virtual mouse is hidden
-                                _exitRelativeMouseModeIf(
-                                    !_virtualMouseMode.showVirtualMouse);
-                                setState(() {});
-                              },
-                            ),
-                            InkWell(
-                              onTap: () async {
-                                await _virtualMouseMode.toggleVirtualMouse();
-                                // Exit relative mouse mode when virtual mouse is hidden
-                                _exitRelativeMouseModeIf(
-                                    !_virtualMouseMode.showVirtualMouse);
-                                setState(() {});
-                              },
-                              child: Text(translate('Show virtual mouse')),
-                            ),
+                        ], selected: _selectedIndex, onChange: changeMode)
+                      else
+                        ToggleSwitch(
+                          initialLabelIndex: _selectedIndex,
+                          activeFgColor: Colors.white,
+                          inactiveFgColor: Colors.white60,
+                          activeBgColor: [MyTheme.accent],
+                          inactiveBgColor: Theme.of(context).hintColor,
+                          totalSwitches: 2,
+                          minWidth: 150,
+                          fontSize: 15,
+                          iconSize: 18,
+                          labels: [
+                            translate("Mouse mode"),
+                            translate("Touch mode")
                           ],
+                          icons: [Icons.mouse, Icons.touch_app],
+                          onToggle: changeMode,
                         ),
-                      ),
+                      if (iosLayout)
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          value: _virtualMouseMode.showVirtualMouse,
+                          title: Text(translate('Show virtual mouse')),
+                          onChanged: (_) => toggleMouse(),
+                        )
+                      else
+                        Transform.translate(
+                          offset: const Offset(-10.0, 0.0),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Checkbox(
+                                value: _virtualMouseMode.showVirtualMouse,
+                                onChanged: (v) {
+                                  if (v != null) toggleMouse();
+                                }),
+                            InkWell(
+                                onTap: toggleMouse,
+                                child: Text(translate('Show virtual mouse'))),
+                          ]),
+                        ),
                       if (_touchMode && _virtualMouseMode.showVirtualMouse)
                         Padding(
                           // Indent "Virtual mouse size"
@@ -278,7 +286,7 @@ class _GestureHelpState extends State<GestureHelp> {
                 Container(
                     child: Wrap(
                   spacing: space,
-                  runSpacing: 2 * space,
+                  runSpacing: iosLayout ? 0 : 2 * space,
                   children: _touchMode
                       ? [
                           GestureInfo(
@@ -365,6 +373,27 @@ class GestureInfo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (iosLayout) {
+      return Column(mainAxisSize: MainAxisSize.min, children: [
+        const Divider(height: 1, thickness: .5),
+        Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Row(children: [
+              Expanded(
+                  child: Text(fromText, style: const TextStyle(fontSize: 14))),
+              const SizedBox(width: 8),
+              Expanded(
+                  child: Text(toText,
+                      textAlign: TextAlign.end,
+                      style: TextStyle(
+                          fontSize: 14,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .onSurface
+                              .withOpacity(.65)))),
+            ])),
+      ]);
+    }
     return Container(
         width: width,
         child: Column(

@@ -110,7 +110,10 @@ class PeerTabModel with ChangeNotifier {
     }
     // init currentTab
     _currentTab =
-        int.tryParse(bind.getLocalFlutterOption(k: kOptionPeerTabIndex)) ?? 0;
+        int.tryParse(bind.getLocalFlutterOption(k: kOptionPeerTabIndex)) ??
+            (isIOS && !isOptionFixed(kOptionPeerTabIndex)
+                ? PeerTabIndex.fav.index
+                : PeerTabIndex.recent.index);
     if (_currentTab < 0 || _currentTab >= maxTabCount) {
       _currentTab = 0;
     }

@@ -24,6 +24,7 @@ import 'package:pull_down_button/pull_down_button.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
+import '../../mobile/widgets/mobile_surface.dart';
 import '../../models/platform_model.dart';
 
 class PeerTabPage extends StatefulWidget {
@@ -111,7 +112,7 @@ class _PeerTabPageState extends State<PeerTabPage>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Obx(() => SizedBox(
-              height: 32,
+              height: iosLayout ? 48 : 32,
               child: Container(
                 padding: stateGlobal.isPortrait.isTrue
                     ? EdgeInsets.symmetric(horizontal: 2)
@@ -121,7 +122,9 @@ class _PeerTabPageState extends State<PeerTabPage>
                   children: [
                     Expanded(
                         child: visibleContextMenuListener(
-                            _createSwitchBar(context))),
+                            iosLayout && stateGlobal.isPortrait.isTrue
+                                ? _iosTabPicker(model)
+                                : _createSwitchBar(context))),
                     if (stateGlobal.isPortrait.isTrue)
                       ..._portraitRightActions(context)
                     else
@@ -133,6 +136,60 @@ class _PeerTabPageState extends State<PeerTabPage>
         _createPeersView(),
       ],
     );
+  }
+
+  Widget _iosTabPicker(PeerTabModel model) {
+    final fixed = isOptionFixed(kOptionPeerTabIndex);
+    return InkWell(
+        onTap: () async {
+          final tab = await showModalBottomSheet<int>(
+            context: context,
+            useSafeArea: true,
+            showDragHandle: true,
+            builder: (sheet) => SafeArea(
+                child: ListenableBuilder(
+                    listenable: model,
+                    builder: (_, __) => ReorderableListView(
+                            shrinkWrap: true,
+                            buildDefaultDragHandles: false,
+                            onReorder: model.reorder,
+                            children: [
+                              for (final (index, t)
+                                  in model.visibleEnabledOrderedIndexs.indexed)
+                                ListTile(
+                                    key: ValueKey(t),
+                                    leading: Icon(model.tabIcon(t)),
+                                    selected: t == model.currentTab,
+                                    title: Text(model.tabTooltip(t)),
+                                    onTap: fixed
+                                        ? null
+                                        : () => Navigator.pop(sheet, t),
+                                    trailing: isOptionFixed(kOptionPeerTabOrder)
+                                        ? null
+                                        : ReorderableDragStartListener(
+                                            index: index,
+                                            child: const Padding(
+                                                padding: EdgeInsets.all(10),
+                                                child:
+                                                    Icon(Icons.drag_handle)))),
+                            ]))),
+          );
+          if (mounted &&
+              tab != null &&
+              model.visibleEnabledOrderedIndexs.contains(tab)) {
+            await handleTabSelection(tab);
+            await bind.setLocalFlutterOption(
+                k: kOptionPeerTabIndex, v: tab.toString());
+          }
+        },
+        child: Row(children: [
+          Flexible(
+              child: Text(model.tabTooltip(model.currentTab),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: iosTitleStyle(context))),
+          Icon(Icons.unfold_more_rounded, size: 21, color: iosAccent(context)),
+        ]));
   }
 
   Widget _createSwitchBar(BuildContext context) {
@@ -619,12 +676,14 @@ class _PeerTabPageState extends State<PeerTabPage>
           return _hoverAction(
             context: context,
             toolTip: translate('More'),
-            child: SvgPicture.asset(
-              "assets/chevron_up_chevron_down.svg",
-              width: 18,
-              height: 18,
-              colorFilter: svgColor(textColor),
-            ),
+            child: iosLayout
+                ? Icon(Icons.more_horiz, color: iosAccent(context))
+                : SvgPicture.asset(
+                    "assets/chevron_up_chevron_down.svg",
+                    width: 18,
+                    height: 18,
+                    colorFilter: svgColor(textColor),
+                  ),
             onTap: showMenu,
           );
         },

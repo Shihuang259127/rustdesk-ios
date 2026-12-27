@@ -578,7 +578,9 @@ class MyTheme {
   );
 
   static ThemeMode getThemeModePreference() {
-    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));
+    final saved = bind.mainGetLocalOption(key: kCommConfKeyTheme);
+    if (isIOS && saved.isEmpty) return ThemeMode.light;
+    return themeModeFromString(saved);
   }
 
   static Future<void> changeDarkMode(ThemeMode mode) async {
@@ -4068,7 +4070,8 @@ bool get isCustomClient {
 }
 
 get defaultOptionLang => isCustomClient ? 'default' : '';
-get defaultOptionTheme => isCustomClient ? 'system' : '';
+// On iOS the empty value means white, so an explicit system choice must persist.
+get defaultOptionTheme => isIOS || isCustomClient ? 'system' : '';
 get defaultOptionYes => isCustomClient ? 'Y' : '';
 get defaultOptionNo => isCustomClient ? 'N' : '';
 get defaultOptionWhitelist => isCustomClient ? ',' : '';

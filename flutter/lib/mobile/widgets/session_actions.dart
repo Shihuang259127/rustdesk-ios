@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'mobile_surface.dart';
 
 enum QuickAction {
   voice('语音输入', Icons.mic),
@@ -58,12 +59,15 @@ class SessionActions {
   bool dock = false, autoPip = false;
   Offset position = const Offset(.97, .62);
   SessionActions([String raw = '']) {
-    if (raw.isEmpty) return;
+    if (raw.isEmpty) {
+      autoPip = iosLayout;
+      return;
+    }
     try {
       final data = jsonDecode(raw);
       if (data is! Map) return;
       dock = data['dock'] == true;
-      autoPip = data['auto'] == true;
+      autoPip = data.containsKey('auto') ? data['auto'] == true : iosLayout;
       for (var i = 0; i < 3; i++) {
         final v = data['a$i'];
         actions[i] = QuickAction.values
@@ -169,6 +173,11 @@ Future<SessionActions?> editSessionActions(
   final form = GlobalKey<FormState>();
   return showModalBottomSheet<SessionActions>(
       context: context,
+      backgroundColor: ios ? iosPaper(context) : null,
+      shape: ios
+          ? const RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(top: Radius.circular(24)))
+          : null,
       isScrollControlled: true,
       useSafeArea: true,
       builder: (ctx) => StatefulBuilder(
@@ -181,51 +190,82 @@ Future<SessionActions?> editSessionActions(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text('自定义快捷按钮',
-                            style: Theme.of(ctx).textTheme.titleLarge),
+                        if (ios) ...[
+                          Row(children: [
+                            const Expanded(
+                                child: Text('管理与自定义',
+                                    style: TextStyle(
+                                        fontSize: 19,
+                                        fontWeight: FontWeight.w600))),
+                            IconButton(
+                                icon: const Icon(Icons.expand_more_rounded),
+                                onPressed: () => Navigator.pop(ctx)),
+                          ]),
+                          const Text('Ctrl / Shift / Alt / Win + 字母、数字或功能键'),
+                          const SizedBox(height: 16),
+                        ] else
+                          Text('自定义快捷按钮',
+                              style: Theme.of(ctx).textTheme.titleLarge),
                         for (var i = 0; i < 3; i++) ...[
-                          DropdownButtonFormField<QuickAction>(
-                              value: draft.actions[i],
-                              decoration: InputDecoration(
-                                  labelText: const ['单击', '双击', '长按'][i]),
-                              items: [
-                                for (final a in QuickAction.values)
-                                  DropdownMenuItem(
-                                      value: a, child: Text(a.title))
-                              ],
-                              onChanged: (a) {
-                                if (a != null) {
-                                  refresh(() => draft.actions[i] = a);
-                                }
-                              }),
-                          if (draft.actions[i] == QuickAction.shortcut)
+                          if (!ios)
+                            DropdownButtonFormField<QuickAction>(
+                                value: draft.actions[i],
+                                decoration: InputDecoration(
+                                    labelText: const ['单击', '双击', '长按'][i]),
+                                items: [
+                                  for (final a in QuickAction.values)
+                                    DropdownMenuItem(
+                                        value: a, child: Text(a.title))
+                                ],
+                                onChanged: (a) {
+                                  if (a != null) {
+                                    refresh(() => draft.actions[i] = a);
+                                  }
+                                }),
+                          if (ios || draft.actions[i] == QuickAction.shortcut)
                             TextFormField(
                                 key: ValueKey(i),
                                 initialValue: draft.keys[i],
                                 maxLength: 48,
-                                decoration: const InputDecoration(
-                                    hintText: 'Ctrl + Shift + S',
-                                    helperText:
-                                        'Ctrl / Shift / Alt / Win + 字母、数字或功能键'),
+                                decoration: ios
+                                    ? InputDecoration(
+                                        filled: true,
+                                        fillColor: iosCard(ctx),
+                                        counterText: '',
+                                        prefixIcon: Icon(
+                                            Icons.keyboard_command_key,
+                                            color: iosAccent(ctx),
+                                            size: 20),
+                                        hintText: 'Ctrl + Shift + S',
+                                        border: OutlineInputBorder(
+                                            borderSide: BorderSide.none,
+                                            borderRadius:
+                                                BorderRadius.circular(14)))
+                                    : const InputDecoration(
+                                        hintText: 'Ctrl + Shift + S',
+                                        helperText:
+                                            'Ctrl / Shift / Alt / Win + 字母、数字或功能键'),
                                 validator: (s) => Chord.parse(s ?? '') == null
                                     ? '请输入有效组合键'
                                     : null,
                                 onChanged: (s) => draft.keys[i] = s),
+                          if (ios) const SizedBox(height: 10),
                         ],
-                        SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('收起到右侧'),
-                            value: draft.dock,
-                            onChanged: (v) => refresh(() => draft.dock = v)),
-                        if (ios)
+                        if (!ios)
                           SwitchListTile(
                               contentPadding: EdgeInsets.zero,
-                              title: const Text('自动小窗'),
-                              subtitle: const Text('切出应用时继续显示远程桌面，注意屏幕隐私'),
-                              value: draft.autoPip,
-                              onChanged: (v) =>
-                                  refresh(() => draft.autoPip = v)),
+                              title: const Text('收起到右侧'),
+                              value: draft.dock,
+                              onChanged: (v) => refresh(() => draft.dock = v)),
                         FilledButton(
+                            style: ios
+                                ? FilledButton.styleFrom(
+                                    backgroundColor: iosPrimary(ctx),
+                                    minimumSize: const Size(0, 48),
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(14)))
+                                : null,
                             onPressed: () {
                               if (form.currentState!.validate()) {
                                 Navigator.pop(ctx, draft);

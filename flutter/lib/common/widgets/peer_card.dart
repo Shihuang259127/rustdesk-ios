@@ -10,6 +10,7 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../../common.dart';
+import '../../mobile/widgets/mobile_surface.dart';
 import '../../common/formatter/id_formatter.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
@@ -83,8 +84,108 @@ class _PeerCardState extends State<_PeerCard>
         child: child);
   }
 
+  Widget _iosCard(Peer peer) {
+    hideUsernameOnCard ??=
+        bind.mainGetBuildinOption(key: kHideUsernameOnCard) == 'Y';
+    final host = [if (hideUsernameOnCard != true) peer.username, peer.hostname]
+        .where((e) => e.isNotEmpty)
+        .join('@');
+    final colors = _frontN(peer.tags, 25)
+        .map((e) => gFFI.abModel.getCurrentAbTagColor(e))
+        .toList();
+    final title = peer.alias.isNotEmpty ? peer.alias : host;
+    return gestureDetector(
+        child: Material(
+            color: iosCard(context),
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: iosSeparator(context), width: .6)),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                      child: Stack(fit: StackFit.expand, children: [
+                    DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: iosPeerGradient(context, peer.platform),
+                        ),
+                        child: Center(
+                            child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 4),
+                                child: Text(peer.platform,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 20))))),
+                    PositionedDirectional(
+                        end: 0,
+                        top: 0,
+                        child: IconTheme(
+                            data: const IconThemeData(
+                                color: Colors.white, size: 20),
+                            child: checkBoxOrActionMorePortrait(peer))),
+                    if (_shouldBuildPasswordIcon(peer))
+                      const PositionedDirectional(
+                          start: 10,
+                          top: 11,
+                          child:
+                              Icon(Icons.key, size: 14, color: Colors.white)),
+                    if (colors.isNotEmpty)
+                      Positioned(
+                          right: 8,
+                          bottom: 8,
+                          child: CustomPaint(
+                              painter: TagPainter(radius: 3, colors: colors))),
+                  ])),
+                  Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Tooltip(
+                                message: [
+                                  peer.alias,
+                                  host,
+                                  if (_showNote(peer)) peer.note
+                                ].where((v) => v.isNotEmpty).join('\n'),
+                                child: Text(
+                                    title.isEmpty ? formatID(peer.id) : title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        color: iosInk(context),
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 14))),
+                            if (_showNote(peer))
+                              Text(peer.note,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall),
+                            const SizedBox(height: 3),
+                            Row(children: [
+                              Expanded(
+                                  child: Text(formatID(peer.id),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(
+                                              color: iosSecondary(context)))),
+                              getOnline(0, peer.online)
+                            ])
+                          ]))
+                ])));
+  }
+
   Widget _buildPortrait() {
     final peer = super.widget.peer;
+    if (iosLayout) return _iosCard(peer);
     return Card(
         margin: EdgeInsets.symmetric(horizontal: 2),
         child: gestureDetector(
@@ -446,8 +547,9 @@ class _PeerCardState extends State<_PeerCard>
     } else {
       if (isWebDesktop) return _actionMoreWeb(peer);
       return InkWell(
-          child: const Padding(
-              padding: EdgeInsets.all(12), child: Icon(Icons.more_vert)),
+          child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Icon(iosLayout ? Icons.more_horiz : Icons.more_vert)),
           onTapDown: (e) {
             final x = e.globalPosition.dx;
             final y = e.globalPosition.dy;
@@ -669,7 +771,8 @@ abstract class BasePeerCard extends StatelessWidget {
       entries: [
         action('Connect'),
         action('Transfer file', isFileTransfer: true),
-        if (!isViewCameraMenuHidden()) action('View camera', isViewCamera: true),
+        if (!isViewCameraMenuHidden())
+          action('View camera', isViewCamera: true),
         if (!isTerminalMenuHidden()) action('Terminal', isTerminal: true),
         if (peer.platform == kPeerPlatformWindows && !isTerminalMenuHidden())
           action('Terminal (Run as administrator)', isTerminalRunAsAdmin: true),
