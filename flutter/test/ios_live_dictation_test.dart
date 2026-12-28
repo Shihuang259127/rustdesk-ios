@@ -54,6 +54,23 @@ void main() {
     messenger.setMockMethodCallHandler(remoteChannel, null);
   });
 
+  testWidgets('Qwen can finish after the Apple callback deadline', (t) async {
+    final done = start();
+    await t.pump();
+    await messenger.handlePlatformMessage(
+        remoteChannel.name,
+        const StandardMethodCodec().encodeMethodCall(
+            MethodCall('qwenStarted', {'id': id})),
+        (_) {});
+    unawaited(voice.finish());
+    await t.pump(const Duration(seconds: 3));
+    await event(text: '千问');
+    await event();
+    await t.pump();
+    expect(await done, DictationResult.sent);
+    expect(sent, ['千问']);
+  });
+
   testWidgets('a held draft keeps revisions private until the final result',
       (t) async {
     final done = start(review: true);

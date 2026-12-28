@@ -390,6 +390,86 @@ void main() {
     expect(editor.generation, isNot(generation));
   });
 
+  testWidgets('iOS short dictation replaces a repeated syllable after clear',
+      (tester) async {
+    final edits = <(int, String)>[];
+    final editor = IosRemoteTextController((n, s) => edits.add((n, s)));
+    addTearDown(editor.dispose);
+    final marker = editor.text;
+    editor.text = marker + '好像还是会会重复收收';
+    editor.text = '';
+    editor.text = '好像还是会重复收入';
+    expect(edits, [(0, '好像还是会会重复收收'), (5, '重复收入')]);
+    editor.text = '好像还是会重复收入好好看看';
+    expect(edits.last, (0, '好好看看'));
+    editor.text = '';
+    editor.text = '好像还是会下雨';
+    expect(edits.last, (0, '好像还是会下雨'));
+  });
+
+  testWidgets('iOS short dictation retains context while marked text settles',
+      (tester) async {
+    final edits = <(int, String)>[];
+    final editor = IosRemoteTextController((n, s) => edits.add((n, s)));
+    addTearDown(editor.dispose);
+    editor.text = '好像还是会会重复收收';
+    editor.text = '';
+    editor.value = const TextEditingValue(
+        text: '好像还是会重复', composing: TextRange(start: 0, end: 7));
+    await tester.pump(const Duration(seconds: 1));
+    editor.text = '好像还是会重复输入';
+    expect(edits, [(0, '好像还是会会重复收收'), (5, '重复输入')]);
+  });
+
+  testWidgets('iOS short dictation handles a restored draft plus its revision',
+      (tester) async {
+    const draft = '好像还是会会重复收收';
+    const revised = '好像还是会重复收入';
+    for (final restored in ['', '好像还是', draft]) {
+      var remote = '';
+      final editor = IosRemoteTextController((count, text) {
+        remote = remote.substring(0, remote.length - count) + text;
+      });
+      addTearDown(editor.dispose);
+      final marker = editor.text;
+      editor.text = '$marker$draft';
+      editor.text = marker;
+      if (restored.isNotEmpty) editor.text = '$marker$restored';
+      editor.text = '$marker$draft$revised';
+      expect(remote, revised);
+      expect(editor.text, '$marker$revised');
+      editor.text = '${editor.text}好好看看';
+      expect(remote, '${revised}好好看看');
+      editor.text = '${editor.text}$draft';
+      for (var j = 0; j < draft.length; j++) {
+        editor.text = editor.text.substring(0, editor.text.length - 1);
+      }
+      editor.text = '${editor.text}$draft$revised';
+      expect(remote, '${revised}好好看看$revised');
+      editor.reset();
+      editor.text = '$marker$draft$revised';
+      expect(remote, '${revised}好好看看$revised$draft$revised');
+    }
+  });
+
+  testWidgets('iOS preserves deliberate repeats outside a draft revision',
+      (tester) async {
+    final edits = <(int, String)>[];
+    final editor = IosRemoteTextController((n, s) => edits.add((n, s)));
+    addTearDown(editor.dispose);
+    final marker = editor.text;
+    const draft = '好像还是会会重复收收';
+    const revised = '好像还是会重复收入';
+    editor.text = '$marker$draft';
+    editor.text = marker;
+    await tester.pump(const Duration(seconds: 1));
+    editor.text = '$marker$draft$revised';
+    expect(edits.last, (0, '$draft$revised'));
+    editor.text = marker;
+    editor.text = '$marker$draft$revised$draft$revised';
+    expect(edits.last, (0, '$draft$revised$draft$revised'));
+  });
+
   testWidgets('iOS separate phrases after a clear do not erase earlier text',
       (tester) async {
     final edits = <(int, String)>[];
@@ -984,7 +1064,7 @@ void main() {
     if (isDesktop) desktopType = DesktopType.main;
     addTearDown(() => desktopType = previousDesktopType);
     final themeRow = find.text('Theme');
-    await tester.drag(find.text('ID/Relay Server'), const Offset(0, -250));
+    await tester.drag(find.text('ID/Relay Server'), const Offset(0, -330));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Language'));
     await tester.pumpAndSettle();

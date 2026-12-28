@@ -279,7 +279,7 @@ packages:
     source: hosted
     version: "0.3.4+2"
   crypto:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: crypto
       sha256: "1e445881f28f22d6140f181e07737b22f1e099a5e1ff94b0af2f9e4a463f4855"
@@ -1236,6 +1236,14 @@ packages:
     description: flutter
     source: sdk
     version: "0.0.99"
+  sherpa_onnx_ios:
+    dependency: "direct main"
+    description:
+      name: sherpa_onnx_ios
+      sha256: "80e6a595155acdcf12fa5027668b697979e97ae2b9cda05de640fa5b4e386a07"
+      url: "https://pub.dev"
+    source: hosted
+    version: "2.0.4"
   source_gen:
     dependency: transitive
     description:

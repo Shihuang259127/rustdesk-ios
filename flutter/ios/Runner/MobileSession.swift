@@ -140,6 +140,8 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   private var session = ""
   private var auto = false
   private let audio = AVAudioSession.sharedInstance()
+  private var qwen: QwenSpeech?
+  private var qwenTapping = false
   private var engine: AVAudioEngine?
   private var recognizer: SFSpeechRecognizer?
   private var task: SFSpeechRecognitionTask?
@@ -236,9 +238,36 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
       case "endPip":
         if self.session == id && self.pipToken == token { self.closePreview() }
         result(true)
+      case "speechSettings":
+        do {
+          var folder = QwenSpeech.directory
+          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+          var values = URLResourceValues()
+          values.isExcludedFromBackup = true
+          try folder.setResourceValues(values)
+          let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+          result(["folder": folder.path, "enabled": QwenSpeech.enabled,
+                  "installed": QwenSpeech.installed, "hasFiles": !files.isEmpty])
+        } catch { result(FlutterError(code: "storage", message: nil, details: nil)) }
+      case "chooseQwen":
+        guard self.engine == nil, let enabled = call.arguments as? Bool,
+              !enabled || QwenSpeech.installed else { result(false); return }
+        UserDefaults.standard.set(enabled, forKey: QwenSpeech.key)
+        if !enabled { QwenSpeech.unload() }
+        result(true)
       case "listen":
         self.listen(result, liveID: call.arguments as? Int)
       case "finishListening":
+        if let qwen = self.qwen, self.qwenTapping, let engine = self.engine {
+          engine.stop()
+          engine.inputNode.removeTap(onBus: 0)
+          self.qwenTapping = false
+          DispatchQueue.main.async { [weak self] in
+            if self?.qwen === qwen { qwen.finish() }
+          }
+          result(true)
+          return
+        }
         // Let the recognizer finalize the last words before cancelling the task.
         guard let engine = self.engine, let request = self.request else { result(false); return }
         engine.stop()
@@ -261,6 +290,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   @objc private func background() {
     wasBackgrounded = true
     stopListening()
+    QwenSpeech.unload()
     channel?.invokeMethod("finished", arguments: nil)
   }
 
@@ -445,6 +475,10 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   private func listen(_ reply: @escaping FlutterResult, liveID: Int?) {
     stopListening()
     let token = attempt
+    if QwenSpeech.enabled {
+      listenQwen(reply, liveID: liveID, token: token)
+      return
+    }
     SFSpeechRecognizer.requestAuthorization { status in
       guard status == .authorized else { DispatchQueue.main.async { reply(false) }; return }
       DispatchQueue.main.async {
@@ -522,11 +556,67 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
     }
   }
 
+  private func listenQwen(_ reply: @escaping FlutterResult, liveID: Int?, token: Int) {
+    audio.requestRecordPermission { allowed in
+      DispatchQueue.main.async {
+        guard allowed, token == self.attempt, UIApplication.shared.applicationState == .active
+          else { reply(false); return }
+        do {
+          let engine = AVAudioEngine()
+          self.engine = engine
+          try self.updateAudio()
+          let input = engine.inputNode
+          let format = input.outputFormat(forBus: 0)
+          guard format.sampleRate > 0, format.channelCount > 0,
+                format.commonFormat == .pcmFormatFloat32 else {
+            self.stopListening(); reply(false); return
+          }
+          self.qwen = QwenSpeech(rate: Int(format.sampleRate)) { [weak self] text, final, error in
+            guard let self = self, token == self.attempt else { return }
+            if !text.isEmpty {
+              if let id = liveID {
+                self.channel?.invokeMethod("livePartial", arguments: ["id": id, "text": text])
+              } else { self.channel?.invokeMethod("partial", arguments: text) }
+            }
+            if final {
+              self.stopListening()
+              if let id = liveID {
+                self.channel?.invokeMethod("liveFinished", arguments: ["id": id, "error": error])
+              } else { self.channel?.invokeMethod("finished", arguments: error) }
+            }
+          }
+          input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+            guard let data = buffer.floatChannelData?[0] else { return }
+            let pcm = (0..<Int(buffer.frameLength)).map { data[$0 * buffer.stride] }
+            let peak = pcm.reduce(Float.zero) { max($0, abs($1)) }
+            DispatchQueue.main.async {
+              guard let self = self, token == self.attempt else { return }
+              self.qwen?.append(pcm, peak: peak)
+              if let id = liveID {
+                self.channel?.invokeMethod("liveLevel", arguments:
+                  ["id": id, "level": min(1.0, sqrt(Double(peak) * 4.0))])
+              }
+            }
+          }
+          self.qwenTapping = true
+          engine.prepare()
+          try engine.start()
+          if let id = liveID {
+            self.channel?.invokeMethod("qwenStarted", arguments: ["id": id])
+          } else { self.channel?.invokeMethod("qwenStarted", arguments: nil) }
+          reply(true)
+        } catch { self.stopListening(); reply(false) }
+      }
+    }
+  }
+
   private func stopListening() {
     attempt &+= 1
     guard let engine = engine else { return }
     engine.stop()
-    if request != nil { engine.inputNode.removeTap(onBus: 0) }
+    if request != nil || qwenTapping { engine.inputNode.removeTap(onBus: 0) }
+    qwenTapping = false
+    qwen = nil
     request?.endAudio()
     task?.cancel()
     task = nil

@@ -61,10 +61,12 @@ jobs:
       - name: Check mobile Swift integration
         run: |
           flutter precache --ios
+          (cd flutter && flutter pub get --enforce-lockfile)
+          sherpa="${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/sherpa_onnx_ios-2.0.4/ios/sherpa_onnx_ios/SherpaOnnxC.xcframework/ios-arm64"
           engine="$(dirname "$(which flutter)")/cache/artifacts/engine/ios-release/Flutter.xcframework/ios-arm64"
           sed '/GeneratedPluginRegistrant.h/d' flutter/ios/Runner/Runner-Bridging-Header.h > "$RUNNER_TEMP/Preview.h"
           xcrun --sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios15.0 \
-            -F "$engine" -I flutter/ios/Runner -import-objc-header "$RUNNER_TEMP/Preview.h" flutter/ios/Runner/MobileSession.swift
+            -F "$engine" -F "$sherpa" -I flutter/ios/Runner -import-objc-header "$RUNNER_TEMP/Preview.h" flutter/ios/Runner/MobileSession.swift flutter/ios/Runner/QwenSpeech.swift
 
       - name: Setup vcpkg with Github Actions binary cache
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11

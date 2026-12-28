@@ -268,6 +268,7 @@ class _DictationState extends State<DictationSheet>
     with WidgetsBindingObserver {
   final draft = TextEditingController();
   bool listening = false;
+  bool _qwen = false;
   Timer? _finalizing;
   int generation = 0;
   String? hint;
@@ -286,13 +287,16 @@ class _DictationState extends State<DictationSheet>
     if (listening) return;
     setState(() {
       listening = true;
+      _qwen = false;
       hint = null;
     });
     final token = ++generation;
     final prefix = draft.text;
     remoteChannel.setMethodCallHandler((call) async {
       if (!mounted || !listening || token != generation) return;
-      if (call.method == 'partial') {
+      if (call.method == 'qwenStarted') {
+        _qwen = true;
+      } else if (call.method == 'partial') {
         final text = prefix + (call.arguments as String);
         draft.value = TextEditingValue(
             text: text,
@@ -334,7 +338,7 @@ class _DictationState extends State<DictationSheet>
     }
 
     setState(() {
-      _finalizing = Timer(const Duration(milliseconds: 1500), interrupted);
+      _finalizing = Timer(_qwen ? const Duration(seconds: 45) : const Duration(milliseconds: 1500), interrupted);
     });
     try {
       if (await remoteChannel.invokeMethod<bool>('finishListening') != true) {

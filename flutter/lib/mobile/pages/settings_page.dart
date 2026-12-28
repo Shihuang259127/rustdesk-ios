@@ -25,6 +25,7 @@ import '../widgets/mobile_surface.dart';
 import '../widgets/ios_shortcut_manager.dart';
 import '../widgets/ios_shortcuts.dart';
 import '../widgets/session_actions.dart';
+import 'speech_settings_page.dart';
 import 'diagnostics_page.dart';
 import 'home_page.dart';
 import 'mobile_keyboard_shortcuts_page.dart';
@@ -959,6 +960,12 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               zh ? '切换应用时进入画中画' : 'Start Picture in Picture automatically'),
           initialValue: prefs.autoPip,
           onToggle: (value) => saveSession((a) => a.autoPip = value),
+        ),
+        SettingsTile.navigation(
+          leading: _icon(Icons.graphic_eq_rounded),
+          title: Text(zh ? '语音识别引擎' : 'Speech recognition'),
+          onPressed: (ctx) => Navigator.push(
+              ctx, _settingsRoute((_) => const SpeechSettingsPage())),
         ),
         SettingsTile.switchTile(
           leading: _icon(Icons.mic_none_rounded),

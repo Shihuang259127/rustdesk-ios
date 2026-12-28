@@ -29,6 +29,7 @@ class IosLiveDictation {
   final _done = Completer<DictationResult>();
   Future<void> _pending = Future.value();
   Timer? _timeout;
+  bool _qwen = false;
   String _last = '', _typed = '', _target = '';
   bool _started = false, _ended = false, _failed = false, _draining = false;
   DictationResult? _release;
@@ -73,7 +74,9 @@ class IosLiveDictation {
         args is! Map ||
         args['id'] != _id) return;
     if (!canSend()) return cancel();
-    if (call.method == 'liveLevel') {
+    if (call.method == 'qwenStarted') {
+      _qwen = true;
+    } else if (call.method == 'liveLevel') {
       final value = args['level'];
       if (value is num && value.isFinite) {
         level.value = value.clamp(0.0, 1.0).toDouble();
@@ -155,7 +158,7 @@ class IosLiveDictation {
         _drain();
       }
 
-      _timeout = Timer(const Duration(milliseconds: 1500), interrupted);
+      _timeout = Timer(_qwen ? const Duration(seconds: 45) : const Duration(milliseconds: 1500), interrupted);
       remoteChannel.invokeMethod<bool>('finishListening').then((ok) {
         if (ok != true) interrupted();
       }, onError: (Object _) => interrupted());

@@ -16,6 +16,8 @@ class IosRemoteTextController extends TextEditingController {
   int get generation => _generation;
   String _sent = '';
   String _beforeClear = '';
+  String _deletedDraft = '';
+  String _draftPrefix = '';
   Timer? _replacementTimer;
   bool _wasComposing = false;
   bool _hadMarker = true;
@@ -42,6 +44,8 @@ class IosRemoteTextController extends TextEditingController {
     _replacementTimer?.cancel();
     _replacementTimer = null;
     _beforeClear = '';
+    _deletedDraft = '';
+    _draftPrefix = '';
   }
 
   @override
@@ -58,12 +62,23 @@ class IosRemoteTextController extends TextEditingController {
     _wasComposing =
         editing.isComposingRangeValid && !editing.composing.isCollapsed;
     if (wasComposing != _wasComposing) {
-      IosDiagnostics.current?.record(DiagnosticEvent.composing, _wasComposing ? 1 : 0);
+      IosDiagnostics.current
+          ?.record(DiagnosticEvent.composing, _wasComposing ? 1 : 0);
     }
     final prefix = _wasComposing
         ? editing.text.substring(0, editing.composing.start)
         : editing.text;
     final current = prefix.startsWith(_marker) ? prefix.substring(1) : prefix;
+    // The first marked update arrived in time. Its final commit can take
+    // longer than the idle clear timeout, even with an empty committed prefix.
+    if (_beforeClear.isNotEmpty && _wasComposing) {
+      _replacementTimer?.cancel();
+      _replacementTimer = null;
+      return;
+    }
+    if (_beforeClear.isNotEmpty && wasComposing && current.isEmpty) {
+      _forgetReplacement();
+    }
     // An IME can mark an already sent word for correction. Wait until it
     // commits before deleting anything from the remote document.
     if (_wasComposing && !current.startsWith(_sent)) return;
@@ -85,11 +100,10 @@ class IosRemoteTextController extends TextEditingController {
       return;
     }
     if (_beforeClear.isNotEmpty && current.isNotEmpty) {
-      // A partial marked replacement is not the final transcript.
-      if (_wasComposing) return;
       final old = _beforeClear;
       _forgetReplacement();
-      IosDiagnostics.current?.record(DiagnosticEvent.repeat, old.length, current.length);
+      IosDiagnostics.current
+          ?.record(DiagnosticEvent.repeat, old.length, current.length);
       if (current.startsWith(old)) {
         _sent = old;
       } else {
@@ -97,7 +111,8 @@ class IosRemoteTextController extends TextEditingController {
         // Never backspace across a submitted line or a focus change.
         final prefixLength = _commonPrefix(old, current);
         final tail = old.substring(prefixLength);
-        if (old.substring(0, prefixLength).characters.length >= 6 &&
+        if ((old.substring(0, prefixLength).characters.length >= 6 ||
+                _correctsRepetition(old, current, prefixLength)) &&
             tail.characters.length <= 16 &&
             !tail.contains(RegExp(r'[\r\n\t]'))) {
           _sent = old;
@@ -105,6 +120,40 @@ class IosRemoteTextController extends TextEditingController {
       }
     }
     if (_sent == current) return;
+    // A keyboard can delete the draft without removing the sentinel, then
+    // restore both the draft and the revised transcript in one edit or two.
+    if (!_wasComposing && _sent.startsWith(current)) {
+      final removed = _sent.substring(current.length);
+      final draft = _draftPrefix == _sent ? removed + _deletedDraft : removed;
+      _forgetReplacement();
+      if (draft.length <= 64 && !draft.contains(RegExp(r'[\r\n\t]'))) {
+        _draftPrefix = current;
+        _deletedDraft = draft;
+        _replacementTimer =
+            Timer(const Duration(milliseconds: 750), _forgetReplacement);
+      }
+    } else if (!_wasComposing && _deletedDraft.isNotEmpty) {
+      final restored = _draftPrefix + _deletedDraft;
+      // Some IMEs restore the old phrase in chunks before appending the
+      // final transcript. Keep tracking only while the prefix still matches.
+      if (!restored.startsWith(current) || !current.startsWith(_draftPrefix)) {
+        final draft = _deletedDraft;
+        final before = _draftPrefix;
+        _forgetReplacement();
+        if (current.startsWith(restored) &&
+            restored.startsWith(_sent) &&
+            _correctsRepetition(draft, current.substring(restored.length))) {
+          final revised = current.substring(restored.length);
+          IosDiagnostics.current?.record(
+              DiagnosticEvent.repeat, draft.length, revised.length);
+          final corrected = (_hadMarker ? _marker : '') + before + revised;
+          value = TextEditingValue(
+              text: corrected,
+              selection: TextSelection.collapsed(offset: corrected.length));
+          return;
+        }
+      }
+    }
     if (current.startsWith(_sent)) {
       final addition = current.substring(_sent.length);
       _sent = current;
@@ -116,6 +165,17 @@ class IosRemoteTextController extends TextEditingController {
     final count = _sent.substring(common).characters.length;
     _sent = current;
     onEdit(count, current.substring(common));
+  }
+
+  static bool _correctsRepetition(String old, String revised, [int? prefix]) {
+    final common = prefix ?? _commonPrefix(old, revised);
+    final shared = old.substring(0, common).characters;
+    final tail = old.substring(common);
+    final following = tail.characters.skip(1).take(2);
+    return shared.length >= 3 &&
+        tail.startsWith(shared.last) &&
+        following.length == 2 &&
+        revised.substring(common).startsWith(following.toString());
   }
 
   static int _commonPrefix(String previous, String current) {
