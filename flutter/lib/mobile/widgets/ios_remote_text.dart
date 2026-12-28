@@ -76,8 +76,12 @@ class IosRemoteTextController extends TextEditingController {
       _replacementTimer = null;
       return;
     }
-    if (_beforeClear.isNotEmpty && wasComposing && current.isEmpty) {
+    if (_beforeClear.isNotEmpty && current.isEmpty &&
+        (wasComposing || editing.text.isEmpty)) {
       _forgetReplacement();
+      // A second clear cancels a provisional refill, not a remote backspace.
+      if (editing.text.isEmpty) _resetBuffer();
+      return;
     }
     // An IME can mark an already sent word for correction. Wait until it
     // commits before deleting anything from the remote document.
@@ -101,6 +105,17 @@ class IosRemoteTextController extends TextEditingController {
     }
     if (_beforeClear.isNotEmpty && current.isNotEmpty) {
       final old = _beforeClear;
+      // Some keyboards rebuild a sentence in several unmarked insertions.
+      // A strict prefix is ambiguous until it diverges, catches up or stops.
+      if (current.length < old.length && old.startsWith(current) &&
+          !current.contains(RegExp(r'[\r\n\t]'))) {
+        _replacementTimer?.cancel();
+        _replacementTimer = Timer(const Duration(milliseconds: 750), () {
+          _forgetReplacement();
+          _sync();
+        });
+        return;
+      }
       _forgetReplacement();
       IosDiagnostics.current
           ?.record(DiagnosticEvent.repeat, old.length, current.length);

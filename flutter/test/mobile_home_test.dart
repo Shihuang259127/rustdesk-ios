@@ -470,6 +470,36 @@ void main() {
     expect(edits.last, (0, '$draft$revised$draft$revised'));
   });
 
+  testWidgets('iOS rebuilds a cleared transcript in chunks without replay',
+      (tester) async {
+    final edits = <(int, String)>[];
+    final editor = IosRemoteTextController((n, s) => edits.add((n, s)));
+    addTearDown(editor.dispose);
+    const first = '回看一下这个语音输入是怎么回事';
+    const draft = '$first，为什么老老';
+    editor.text = editor.text + draft;
+    editor.text = '';
+    editor.text = '回看';
+    await tester.pump(const Duration(milliseconds: 100));
+    editor.text = first;
+    expect(edits, [(0, draft)]);
+    editor.text = '$first，为什么老是重复输入';
+    expect(edits.last, (1, '是重复输入'));
+    editor.text = '';
+    editor.text = '回看';
+    editor.text = '回看视频';
+    expect(edits.last, (0, '回看视频'));
+    editor.text = '';
+    editor.text = '回看';
+    await tester.pump(const Duration(seconds: 1));
+    expect(edits.last, (0, '回看'));
+    editor.text = '';
+    editor.text = '回';
+    editor.reset();
+    await tester.pump(const Duration(seconds: 1));
+    expect(edits.length, 4);
+  });
+
   testWidgets('iOS separate phrases after a clear do not erase earlier text',
       (tester) async {
     final edits = <(int, String)>[];
