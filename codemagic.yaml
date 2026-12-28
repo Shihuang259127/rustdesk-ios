@@ -62,6 +62,14 @@ workflows:
           git -C "$VCPKG_ROOT" fetch --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_COMMIT"
           git -C "$VCPKG_ROOT" checkout --detach FETCH_HEAD
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+          unset SDKROOT MACOSX_DEPLOYMENT_TARGET
+          cat >> "$VCPKG_ROOT/triplets/community/arm64-ios.cmake" <<'IOS'
+
+          set(VCPKG_OSX_SYSROOT iphoneos)
+          set(VCPKG_OSX_DEPLOYMENT_TARGET "15.0")
+          set(VCPKG_C_FLAGS "-target arm64-apple-ios15.0")
+          set(VCPKG_CXX_FLAGS "-target arm64-apple-ios15.0")
+          IOS
           "$VCPKG_ROOT/vcpkg" install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"
           cargo build --locked --features flutter,hwcodec --release --target aarch64-apple-ios --lib
       - name: Test and package for local signing
