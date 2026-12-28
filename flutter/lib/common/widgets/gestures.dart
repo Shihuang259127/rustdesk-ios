@@ -473,6 +473,7 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
   GestureTapDownCallback? onDoubleFinerTapDown;
   GestureTapDownCallback? onDoubleFinerTap;
   GestureTapCancelCallback? onDoubleFinerTapCancel;
+  bool simultaneousOnly = false;
 
   Timer? _firstTapTimer;
   _TapTracker? _firstTap;
@@ -506,6 +507,12 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
   @override
   void addAllowedPointer(PointerDownEvent event) {
     debugPrint("addAllowedPointer");
+    if (simultaneousOnly && _trackers.isEmpty && _isStart) {
+      // A previous drag rejected every tap before the timeout.
+      _stopFirstTapUpTimer();
+      _isStart = false;
+      _upTap.clear();
+    }
     if (_isStart) {
       // second
       if (onDoubleFinerTapDown != null) {
@@ -545,6 +552,17 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
     if (event is PointerUpEvent) {
       debugPrint("PointerUpEvent");
       _upTap.add(tracker.pointer);
+      if (simultaneousOnly) {
+        // Claim both pointers before the first lift can become a left click.
+        // Only send a right click once both fingers have actually lifted.
+        if (_trackers.length == 2 && _upTap.length == 1) {
+          for (final tap in _trackers.values.toList()) {
+            tap.entry.resolve(GestureDisposition.accepted);
+          }
+        } else if (_upTap.length == _trackers.length) {
+          _timeoutCheck();
+        }
+      }
     } else if (event is PointerMoveEvent) {
       if (!tracker.isWithinGlobalTolerance(event, kDoubleTapTouchSlop)) {
         _reject(tracker);
@@ -626,7 +644,9 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
 
   void _timeoutCheck() {
     _isStart = false;
-    if (_upTap.length == 2) {
+    if (_upTap.length == 2 &&
+        (!simultaneousOnly ||
+            (_trackers.length == 2 && _upTap.containsAll(_trackers.keys)))) {
       _resolve();
     } else {
       _reset();

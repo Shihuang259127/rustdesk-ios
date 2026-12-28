@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/pages/home_page.dart';
 import 'package:flutter_hbb/mobile/widgets/ios_session_keyboard.dart';
+import 'package:flutter_hbb/mobile/widgets/ios_voice_panel.dart';
 import 'package:flutter_hbb/mobile/widgets/ios_remote_text.dart';
 import 'package:flutter_hbb/mobile/widgets/ios_shortcuts.dart';
 import 'package:flutter_hbb/mobile/widgets/ios_shortcut_manager.dart';
@@ -454,9 +455,11 @@ void main() {
         ['VK_ESCAPE', 'a', 'VK_C', 'VK_V', 'VK_X', 'VK_A', 'VK_Z', 'VK_S']);
     final manage = find.text('Configure shortcuts...');
     final footer = tester.getCenter(manage);
+    final rightEdge = tester.getTopRight(find.byType(SessionSegments)).dx;
     await tester.tap(find.text('Keys'));
     await tester.pumpAndSettle();
     expect(find.text('1 / 5'), findsOneWidget);
+    expect(tester.getTopRight(manage).dx, closeTo(rightEdge, 0.5));
     expect(tester.getCenter(manage).dy, footer.dy);
     for (final label in [
       'Esc',
@@ -502,6 +505,7 @@ void main() {
     await tester.tap(find.text('System'));
     await tester.pumpAndSettle();
     expect(tester.getCenter(manage).dy, footer.dy);
+    expect(tester.getTopRight(manage).dx, closeTo(rightEdge, 0.5));
     await tester.tap(find.text('Win + D'));
     expect(input.sent.last, 'Win + D');
     expect(find.text('Ctrl + Alt + Del'), findsNothing);
@@ -603,6 +607,11 @@ void main() {
                     peerPlatform: 'Windows',
                     isMac: false,
                     extended: true,
+                    voice: VoiceHold(
+                        start: () => action = QuickAction.voice,
+                        move: (_) {},
+                        release: () {},
+                        cancel: () {}),
                     onAction: (next, _) => action = next,
                   )),
             ]);
@@ -615,11 +624,13 @@ void main() {
     expect(input.sent, ['VK_TAB', 'a']);
     allowed = false;
     await t.tap(find.byTooltip('Tab'));
-    await t.tap(find.byTooltip('Dictate'));
+    await t.longPress(find.byTooltip('Hold to talk'));
     expect(input.sent, hasLength(2));
     expect(action, isNull);
     allowed = true;
-    await t.tap(find.byTooltip('Dictate'));
+    await t.tap(find.byTooltip('Hold to talk'));
+    expect(action, isNull);
+    await t.longPress(find.byTooltip('Hold to talk'));
     expect(action, QuickAction.voice);
     await t.tap(find.text('Fn'));
     await t.pumpAndSettle();
@@ -710,6 +721,8 @@ void main() {
     if (isDesktop) desktopType = DesktopType.main;
     addTearDown(() => desktopType = previousDesktopType);
     final themeRow = find.text('Theme');
+    await tester.drag(find.text('ID/Relay Server'), const Offset(0, -250));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Language'));
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(themeRow).dy,
@@ -743,10 +756,52 @@ void main() {
     final toggle = find.descendant(
         of: find.ancestor(of: pip, matching: find.byType(Row)).first,
         matching: find.byType(CupertinoSwitch));
+    await tester.ensureVisible(pip);
+    await tester.pumpAndSettle();
     expect(tester.widget<CupertinoSwitch>(toggle).value, isTrue);
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(SessionActions(api.local[SessionActions.option]!).autoPip, isFalse);
+    await tester.ensureVisible(find.text('Hide after'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Hide after'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('15 s'));
+    await tester.pumpAndSettle();
+    final dockSwitch = find.descendant(
+        of: find
+            .ancestor(
+                of: find.byIcon(Icons.dock_rounded), matching: find.byType(Row))
+            .first,
+        matching: find.byType(CupertinoSwitch));
+    await tester.tap(dockSwitch);
+    await tester.pumpAndSettle();
+    final stored = SessionActions(api.local[SessionActions.option]!);
+    expect(stored.dockSeconds, 15);
+    expect(stored.dockAutoHide, isFalse);
+    expect(stored.autoPip, isFalse);
+    expect(find.text('Hide after'), findsNothing);
+    final transparency = find.text('Dock background transparency');
+    await tester.ensureVisible(transparency);
+    await tester.pumpAndSettle();
+    expect(find.text('40%'), findsOneWidget);
+    await tester.tap(transparency);
+    await tester.pumpAndSettle();
+    final preview = find.byType(SessionDock);
+    expect(tester.widget<SessionDock>(preview).backgroundTransparency, 40);
+    await tester.drag(find.byType(Slider), const Offset(240, 0));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SessionDock>(preview).backgroundTransparency, 80);
+    expect(find.text('80%'), findsOneWidget);
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    final updated = SessionActions(api.local[SessionActions.option]!);
+    expect(updated.dockTransparency, 80);
+    expect(updated.dockAutoHide, isFalse);
+    expect(updated.dockSeconds, 15);
+    expect(find.text('80%'), findsOneWidget);
+    await tester.ensureVisible(find.text('P2P'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('P2P'));
     await tester.pumpAndSettle();
     for (final name in [
@@ -757,7 +812,8 @@ void main() {
     ]) {
       expect(find.text(name), findsOneWidget);
     }
-    await tester.pageBack();
+    // iOS edge back goes one level and preserves the parent settings.
+    await tester.dragFrom(const Offset(2, 370), const Offset(320, 0));
     await tester.pumpAndSettle();
     expect(find.text('Keyboard shortcuts'), findsOneWidget);
     expect(tester.widget<CupertinoSwitch>(toggle).value, isFalse);
@@ -777,6 +833,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Privacy Statement'), findsOneWidget);
     expect(find.text('Build Date'), findsOneWidget);
+    await tester.dragFrom(const Offset(345, 280), const Offset(-240, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Build Date'), findsNothing);
+    expect(find.text('About').hitTestable(), findsOneWidget);
+    await tester.dragFrom(const Offset(355, 300), const Offset(-45, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('About').hitTestable(), findsOneWidget);
+    await tester.dragFrom(const Offset(2, 320), const Offset(320, 0));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
+    expect(find.text('Discovered'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.settings_outlined));
+    await tester.pumpAndSettle();
+    await tester.dragFrom(const Offset(345, 280), const Offset(-255, 0));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 3));
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));

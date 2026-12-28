@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -61,6 +62,10 @@ class SessionActions {
   final keys = ['Ctrl + C', 'Ctrl + V', 'Ctrl + S'];
   bool dock = false, autoPip = false;
   bool liveDictation = true;
+  static const dockDelays = [3, 5, 10, 15, 30];
+  bool dockAutoHide = true;
+  int dockSeconds = 5;
+  int dockTransparency = SessionDock.defaultTransparency;
   Offset position = const Offset(.97, .62);
   SessionActions([String raw = '']) {
     if (raw.isEmpty) {
@@ -71,6 +76,15 @@ class SessionActions {
       final data = jsonDecode(raw);
       if (data is! Map) return;
       dock = data['dock'] == true;
+      dockAutoHide = data['dockAutoHide'] != false;
+      final seconds = data['dockSeconds'];
+      if (seconds is int && dockDelays.contains(seconds)) dockSeconds = seconds;
+      final transparency = data['dockTransparency'];
+      if (transparency is int &&
+          transparency >= 0 &&
+          transparency <= SessionDock.maxTransparency) {
+        dockTransparency = transparency;
+      }
       liveDictation = data['liveDictation'] != false;
       autoPip = data.containsKey('auto') ? data['auto'] == true : iosLayout;
       for (var i = 0; i < 3; i++) {
@@ -92,6 +106,10 @@ class SessionActions {
         'auto': autoPip,
         if (!liveDictation) 'liveDictation': false,
         'dock': dock,
+        if (!dockAutoHide) 'dockAutoHide': false,
+        if (dockSeconds != 5) 'dockSeconds': dockSeconds,
+        if (dockTransparency != SessionDock.defaultTransparency)
+          'dockTransparency': dockTransparency,
         'x': position.dx,
         'y': position.dy,
         for (var i = 0; i < 3; i++) 'a$i': actions[i].name,
@@ -240,7 +258,8 @@ const remoteChannel = MethodChannel('rustdesk/mobile-session');
 
 class DictationSheet extends StatefulWidget {
   final bool ios;
-  const DictationSheet({super.key, required this.ios});
+  final String? initialDraft;
+  const DictationSheet({super.key, required this.ios, this.initialDraft});
   @override
   State<DictationSheet> createState() => _DictationState();
 }
@@ -249,16 +268,22 @@ class _DictationState extends State<DictationSheet>
     with WidgetsBindingObserver {
   final draft = TextEditingController();
   bool listening = false;
+  Timer? _finalizing;
   int generation = 0;
   String? hint;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (widget.ios) start();
+    final text = widget.initialDraft;
+    if (text != null) {
+      draft.value = TextEditingValue(
+          text: text, selection: TextSelection.collapsed(offset: text.length));
+    }
   }
 
   Future<void> start() async {
+    if (listening) return;
     setState(() {
       listening = true;
       hint = null;
@@ -297,9 +322,36 @@ class _DictationState extends State<DictationSheet>
     }
   }
 
+  // End the audio stream, but keep receiving the recognizer's final revision.
+  // On timeout leave the draft for review instead of submitting a partial.
+  Future<void> finish() async {
+    if (!listening || _finalizing != null) return;
+    final token = generation;
+    void interrupted() {
+      if (!mounted || generation != token) return;
+      stop();
+      setState(() => hint = '听写未完成，请核对文字后发送。');
+    }
+
+    setState(() {
+      _finalizing = Timer(const Duration(milliseconds: 1500), interrupted);
+    });
+    try {
+      if (await remoteChannel.invokeMethod<bool>('finishListening') != true) {
+        interrupted();
+      }
+    } on PlatformException {
+      interrupted();
+    } on MissingPluginException {
+      interrupted();
+    }
+  }
+
   void stop({bool rebuild = true}) {
     if (!listening) return;
     generation++;
+    _finalizing?.cancel();
+    _finalizing = null;
     listening = false;
     remoteChannel.setMethodCallHandler(null);
     remoteChannel.invokeMethod<void>('stopListening').catchError((Object e) {
@@ -324,70 +376,192 @@ class _DictationState extends State<DictationSheet>
     super.dispose();
   }
 
+  void _sendDraft() {
+    if (!listening && draft.text.trim().isNotEmpty) {
+      Navigator.pop(context, draft.text);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final inset = MediaQuery.viewInsetsOf(context).bottom;
-    final content = Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (widget.ios)
-            TextButton.icon(
-                onPressed: listening ? stop : start,
-                icon: Icon(listening ? Icons.stop_circle : Icons.mic),
-                label: Text(listening ? '停止听写' : '开始听写'))
-          else
+    if (!widget.ios) {
+      return SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(20, 16, 20, 24 + inset),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
             Text('语音输入', style: Theme.of(context).textTheme.titleLarge),
-          TextField(
-              controller: draft,
-              autofocus: !widget.ios,
-              canRequestFocus: !listening,
-              readOnly: listening,
-              minLines: 2,
-              maxLines: 5,
-              decoration: widget.ios
-                  ? InputDecoration(
-                      hintText: listening ? '听写文字会显示在这里' : '点「开始听写」继续',
-                      filled: true,
-                      fillColor: iosCard(context),
-                      border: const OutlineInputBorder(
-                          borderSide: BorderSide.none,
-                          borderRadius: BorderRadius.all(
-                              Radius.circular(iosControlRadius))))
-                  : const InputDecoration(
-                      hintText: '可用手机键盘的麦克风听写', border: OutlineInputBorder())),
-          Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(hint ??
-                  (widget.ios
-                      ? '请先选中电脑输入框。发送文字后不会自动回车。'
-                      : '请先选中电脑输入框。确认后只发送文字，不自动按回车。'))),
-          FilledButton(
-              style: widget.ios
-                  ? FilledButton.styleFrom(
-                      backgroundColor: iosPrimary(context),
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size(0, 48),
-                      shape: RoundedRectangleBorder(
-                          borderRadius:
-                              BorderRadius.circular(iosControlRadius)))
-                  : null,
-              onPressed: () {
-                if (draft.text.trim().isEmpty) return;
-                stop();
-                Navigator.pop(context, draft.text);
-              },
-              child: const Text('发送到电脑'))
-        ]);
-    if (widget.ios) {
-      return Padding(
-          padding: EdgeInsets.only(bottom: inset),
-          child: SessionPanel(
-              title: QuickAction.voice.title,
-              onClose: () => Navigator.pop(context),
-              child: content));
+            TextField(
+                controller: draft,
+                autofocus: true,
+                minLines: 2,
+                maxLines: 5,
+                decoration: const InputDecoration(
+                    hintText: '可用手机键盘的麦克风听写', border: OutlineInputBorder())),
+            const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Text('请先选中电脑输入框。确认后只发送文字，不自动按回车。')),
+            FilledButton(onPressed: _sendDraft, child: const Text('发送到电脑')),
+          ],
+        ),
+      );
     }
-    return SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(20, 16, 20, 24 + inset), child: content);
+
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final accent = dark ? const Color(0xff50dca4) : _green;
+    return Padding(
+      padding: EdgeInsets.only(bottom: inset),
+      child: SafeArea(
+        top: false,
+        minimum: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+        child: LayoutBuilder(builder: (context, box) {
+          final compact = box.maxHeight < 205 ||
+              MediaQuery.orientationOf(context) == Orientation.landscape;
+          return Container(
+            padding:
+                EdgeInsets.fromLTRB(12, compact ? 6 : 14, 12, compact ? 6 : 12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(26),
+              border: Border.all(color: dark ? Colors.white12 : Colors.white70),
+              gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomRight,
+                  colors: dark
+                      ? const [
+                          Color(0xff24272c),
+                          Color(0xff203331),
+                          Color(0xff20292f)
+                        ]
+                      : const [
+                          Color(0xfff7f8fa),
+                          Color(0xffe4f6f0),
+                          Color(0xffe5f0f8)
+                        ]),
+              boxShadow: const [
+                BoxShadow(
+                    color: Color(0x18000000),
+                    blurRadius: 22,
+                    offset: Offset(0, 5))
+              ],
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 7),
+                      child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                              maxHeight: (box.maxHeight - (compact ? 66 : 88))
+                                  .clamp(28.0, double.infinity)),
+                          child: TextField(
+                            controller: draft,
+                            canRequestFocus: !listening,
+                            readOnly: listening,
+                            minLines: compact ? 1 : 2,
+                            maxLines: compact ? 2 : 5,
+                            cursorColor: accent,
+                            style: TextStyle(
+                                fontSize: 18,
+                                height: 1.45,
+                                color: iosInk(context)),
+                            decoration: InputDecoration.collapsed(
+                                hintText: listening ? '请说话…' : '输入或继续说话',
+                                hintStyle:
+                                    TextStyle(color: iosSecondary(context))),
+                          )),
+                    ),
+                    if (hint != null)
+                      Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 4),
+                          child: Text(hint!,
+                              style: TextStyle(
+                                  fontSize: 13, color: iosSecondary(context)))),
+                    SizedBox(height: compact ? 4 : 12),
+                    ListenableBuilder(
+                      listenable: draft,
+                      builder: (context, _) => _voiceActions(context),
+                    ),
+                  ]),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  static const _green = Color(0xff07ae73);
+
+  Widget _voiceActions(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final busy = _finalizing != null;
+    final accent = dark ? const Color(0xff50dca4) : _green;
+    final fill = dark ? Colors.white12 : Colors.white.withOpacity(.87);
+    final voiceButton = Listener(
+      onPointerCancel: (_) => stop(),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPress: start,
+        onLongPressUp: finish,
+        child: Container(
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration:
+              ShapeDecoration(color: fill, shape: const StadiumBorder()),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.graphic_eq_rounded, color: accent, size: 22),
+            const SizedBox(width: 6),
+            Text(
+                busy
+                    ? '正在整理'
+                    : listening
+                        ? '松手完成'
+                        : draft.text.isEmpty
+                            ? '按住说话'
+                            : '按住补充',
+                style: TextStyle(
+                    color: iosInk(context),
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500)),
+          ]),
+        ),
+      ),
+    );
+
+    return Row(children: [
+      IconButton(
+          tooltip: '取消',
+          onPressed: () => Navigator.pop(context),
+          style: IconButton.styleFrom(
+              backgroundColor: fill,
+              minimumSize: const Size(44, 44),
+              shape: const CircleBorder()),
+          icon: Icon(Icons.close_rounded,
+              size: 21, color: iosSecondary(context))),
+      const SizedBox(width: 8),
+      Flexible(
+          child: Align(
+              alignment: Alignment.centerLeft,
+              child: FittedBox(fit: BoxFit.scaleDown, child: voiceButton))),
+      const SizedBox(width: 8),
+      Tooltip(
+          message: '发送到电脑',
+          child: FilledButton(
+              onPressed:
+                  listening || draft.text.trim().isEmpty ? null : _sendDraft,
+              style: FilledButton.styleFrom(
+                  backgroundColor: _green,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(86, 44),
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  shape: const StadiumBorder()),
+              child: const Text('发送',
+                  style:
+                      TextStyle(fontSize: 16, fontWeight: FontWeight.w600)))),
+    ]);
   }
 }

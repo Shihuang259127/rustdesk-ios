@@ -1878,6 +1878,17 @@ class FfiModel with ChangeNotifier {
 }
 
 class VirtualMouseMode with ChangeNotifier {
+  static const _buttonsOption = 'ios-show-mouse-buttons';
+  late bool _showButtons = bind.getLocalFlutterOption(k: _buttonsOption) == 'Y';
+  bool get showButtons => _showButtons;
+
+  void setShowButtons(bool value) {
+    if (_showButtons == value) return;
+    _showButtons = value;
+    bind.setLocalFlutterOption(k: _buttonsOption, v: value ? 'Y' : 'N');
+    notifyListeners();
+  }
+
   bool _showVirtualMouse = false;
   double _virtualMouseScale = 1.0;
   bool _showVirtualJoystick = false;
@@ -2330,6 +2341,7 @@ class CanvasModel with ChangeNotifier {
   void setLocked(bool value) {
     if (_locked == value) return;
     _locked = value;
+    _lockedBeforeKeyboard = null;
     if (value) {
       _timerMobileFocusCanvasCursor?.cancel();
       _timerMobileRestoreCanvasOffset?.cancel();
@@ -2373,9 +2385,63 @@ class CanvasModel with ChangeNotifier {
   // iOS lays the keyboard and dock outside the remote canvas. The window
   // insets alone cannot describe the remaining area (e.g. the Fn panel).
   Size? _mobileViewport;
-  void setMobileViewport(Size viewport) {
+  ({Size size, Offset offset, double scale})? _lockedBeforeKeyboard;
+
+  void setMobileViewport(Size viewport, {bool typing = false}) {
+    if (viewport.isEmpty) return;
+    final previous = _mobileViewport;
     _mobileViewport = viewport;
     _size = viewport;
+    if (!_locked || previous == viewport) return;
+
+    // A lock prevents gestures from moving the image, not a viewport resize.
+    // Keep the original framing across intermediate IME sizes, never across
+    // a rotation or a change of remote display.
+    final saved = _lockedBeforeKeyboard;
+    if (typing && previous != null && saved == null) {
+      _lockedBeforeKeyboard =
+          (size: previous, offset: Offset(_x, _y), scale: _scale);
+    }
+    if (!typing) _lockedBeforeKeyboard = null;
+    if (!typing && saved != null && saved.size == viewport) {
+      _scale = saved.scale;
+      _x = saved.offset.dx;
+      _y = saved.offset.dy;
+      _imageOverflow.value = _x < 0 || _y < 0;
+      notifyListeners();
+    } else {
+      _fitMobileViewport();
+    }
+  }
+
+  void _fitMobileViewport() {
+    final w = getDisplayWidth(), h = getDisplayHeight();
+    if (_size.isEmpty || w <= 0 || h <= 0) return;
+    _scale = min(_size.width / w, _size.height / h);
+    _imageOverflow.value = false;
+    _x = (_size.width - w * _scale) / 2;
+    _y = (_size.height - h * _scale) / 2;
+    notifyListeners();
+  }
+
+  Future<void> fitMobileWindow() async {
+    _timerMobileFocusCanvasCursor?.cancel();
+    _timerMobileRestoreCanvasOffset?.cancel();
+    _offsetBeforeMobileSoftKeyboard = null;
+    _scaleBeforeMobileSoftKeyboard = null;
+    _lockedBeforeKeyboard = null;
+    isMobileCanvasChanged = false;
+    updateSize();
+    _lastViewStyle = ViewStyle(
+      style: kRemoteViewStyleAdaptive,
+      width: _size.width,
+      height: _size.height,
+      displayWidth: getDisplayWidth(),
+      displayHeight: getDisplayHeight(),
+    );
+    _fitMobileViewport();
+    await bind.sessionSetViewStyle(
+        sessionId: sessionId, value: kRemoteViewStyleAdaptive);
   }
 
   Size getSize() {
@@ -2442,10 +2508,16 @@ class CanvasModel with ChangeNotifier {
       displayWidth: displayWidth,
       displayHeight: displayHeight,
     );
-    // Keep the mobile viewport stable across keyboard and toolbar resizes.
-    // A different remote display geometry still needs a fresh fit.
-    if (_locked && displayWidth == _lastViewStyle.displayWidth &&
-        displayHeight == _lastViewStyle.displayHeight) return;
+    if (_locked) {
+      if (displayWidth == _lastViewStyle.displayWidth &&
+          displayHeight == _lastViewStyle.displayHeight) return;
+      _lockedBeforeKeyboard = null;
+      if (_mobileViewport != null) {
+        _lastViewStyle = viewStyle;
+        _fitMobileViewport();
+        return;
+      }
+    }
     // If only the Custom scale percent changed, proceed to update even if
     // the basic ViewStyle fields are equal.
     // In Custom scale mode, the scale percent can change independently of the other
@@ -2825,6 +2897,7 @@ class CanvasModel with ChangeNotifier {
     _scale = 1.0;
     _locked = false;
     _mobileViewport = null;
+    _lockedBeforeKeyboard = null;
     _lastViewStyle = ViewStyle.defaultViewStyle();
     _timerMobileFocusCanvasCursor?.cancel();
     _timerMobileRestoreCanvasOffset?.cancel();
@@ -3414,7 +3487,8 @@ class CursorModel with ChangeNotifier {
     notifyListeners();
   }
 
-  updatePan(Offset delta, Offset localPosition, bool touchMode) async {
+  updatePan(Offset delta, Offset localPosition, bool touchMode,
+      {bool fullDisplay = false}) async {
     if (touchMode) {
       await _handleTouchMode(delta, localPosition);
       return;
@@ -3422,15 +3496,26 @@ class CursorModel with ChangeNotifier {
     double dx = delta.dx;
     double dy = delta.dy;
     if (parent.target?.imageModel.image == null) return;
-    final scale = parent.target?.canvasModel.scale ?? 1.0;
+    // The phone touchpad controls the whole peer display even when the
+    // hidden local canvas is panned or zoomed.
+    final displayRect = parent.target?.ffiModel.rect;
+    if (fullDisplay &&
+        displayRect != null &&
+        !displayRect.inflate(1).contains(offset)) {
+      // No cursor position yet, or it was on another monitor.
+      _x = displayRect.center.dx;
+      _y = displayRect.center.dy;
+    }
+    // Controller gain is independent of the hidden canvas zoom.
+    final scale = fullDisplay ? 0.5 : (parent.target?.canvasModel.scale ?? 1.0);
     dx /= scale;
     dy /= scale;
-    final r = getVisibleRect();
+    final r =
+        fullDisplay && displayRect != null ? displayRect : getVisibleRect();
     var cx = r.center.dx;
     var cy = r.center.dy;
-    final canPan = parent.target?.canvasModel.locked != true;
+    final canPan = !fullDisplay && parent.target?.canvasModel.locked != true;
     var tryMoveCanvasX = false;
-    final displayRect = parent.target?.ffiModel.rect;
     if (dx > 0) {
       final maxCanvasCanMove = _displayOriginX +
           (displayRect?.width ?? 1280) -

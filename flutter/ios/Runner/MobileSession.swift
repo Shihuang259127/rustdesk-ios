@@ -169,7 +169,8 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
       case "endPip":
         if self.session == id && self.pipToken == token { self.closePreview() }
         result(true)
-      case "listen": self.listen(result, liveID: call.arguments as? Int)
+      case "listen":
+        self.listen(result, liveID: call.arguments as? Int)
       case "finishListening":
         // Let the recognizer finalize the last words before cancelling the task.
         guard let engine = self.engine, let request = self.request else { result(false); return }
@@ -378,8 +379,11 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
         guard token == self.attempt else { reply(false); return }
         self.audio.requestRecordPermission { allowed in
           DispatchQueue.main.async {
+            // A region override need not be the user's spoken language.
+            let preferred = Locale.preferredLanguages.first ?? Locale.current.identifier
+            let locale = preferred.hasPrefix("zh-Hans") ? Locale(identifier: "zh-CN") : Locale(identifier: preferred)
             guard token == self.attempt, allowed, UIApplication.shared.applicationState == .active,
-                  let recognizer = SFSpeechRecognizer(locale: Locale.current), recognizer.isAvailable,
+                  let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable,
                   recognizer.supportsOnDeviceRecognition else { reply(false); return }
             do {
               let engine = AVAudioEngine()
@@ -387,6 +391,8 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
               try self.updateAudio()
               let request = SFSpeechAudioBufferRecognitionRequest()
               request.requiresOnDeviceRecognition = true
+              request.taskHint = .dictation
+              request.contextualStrings = ["RustDesk", "Codex", "GitHub", "IntelliJ IDEA", "Windows", "Tab", "Enter"]
               request.shouldReportPartialResults = true
               self.recognizer = recognizer
               let input = engine.inputNode
@@ -394,7 +400,24 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
               guard format.sampleRate > 0, format.channelCount > 0 else {
                 self.stopListening(); reply(false); return
               }
-              input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
+              // Sample the existing speech tap at ~12 Hz. Only a scalar
+              // reaches Flutter, and only for the press-and-hold interface.
+              let interval = max(1, Int64(format.sampleRate / 12))
+              input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, time in
+                request.append(buffer)
+                guard let id = liveID, time.isSampleTimeValid,
+                      time.sampleTime % interval < Int64(buffer.frameLength),
+                      let samples = buffer.floatChannelData?[0] else { return }
+                var peak: Float = 0
+                for i in stride(from: 0, to: Int(buffer.frameLength), by: 8) {
+                  peak = max(peak, abs(samples[i * buffer.stride]))
+                }
+                let level = min(1.0, sqrt(Double(peak) * 4.0))
+                DispatchQueue.main.async {
+                  guard let self = self, self.attempt == token, self.request != nil else { return }
+                  self.channel?.invokeMethod("liveLevel", arguments: ["id": id, "level": level])
+                }
+              }
               self.request = request
               engine.prepare()
               try engine.start()

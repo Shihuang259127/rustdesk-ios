@@ -7,6 +7,7 @@ import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/services.dart';
 import '../../common.dart';
 import 'ios_design.dart';
+import 'ios_voice_panel.dart';
 export 'ios_design.dart';
 
 bool get iosLayout =>
@@ -299,70 +300,202 @@ class _SessionSegmentsState extends State<SessionSegments> {
   }
 }
 
-class CanvasLockButton extends StatelessWidget {
-  const CanvasLockButton({
+class CanvasQuickButtons extends StatelessWidget {
+  const CanvasQuickButtons({
     super.key,
     required this.label,
     required this.locked,
-    required this.onPressed,
+    this.onLock,
+    this.onFit,
   });
 
   final String label;
   final bool locked;
-  final VoidCallback onPressed;
+  final VoidCallback? onLock, onFit;
 
   @override
-  Widget build(BuildContext context) => SafeArea(
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: Padding(
-            padding: const EdgeInsets.only(left: 6),
-            child: Semantics(
-              label: label,
-              button: true,
-              toggled: locked,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: onPressed,
-                child: SizedBox.square(
-                  dimension: 48,
-                  child: Center(
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 160),
-                      curve: Curves.easeOut,
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: locked
-                            ? const Color(0xd9ffffff)
-                            : const Color(0x66131820),
-                        border: Border.all(
-                            color: const Color(0x55ffffff), width: .75),
-                        boxShadow: const [
-                          BoxShadow(color: Color(0x26000000), blurRadius: 5),
-                        ],
-                      ),
-                      child: Icon(
-                        locked ? Icons.lock_rounded : Icons.lock_open_rounded,
-                        size: 20,
-                        color: locked
-                            ? const Color(0xff1b2028)
-                            : const Color(0xe6ffffff),
-                      ),
-                    ),
+  Widget build(BuildContext context) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    const targetSize = 48.0;
+    Widget button(String name, VoidCallback callback, IconData icon,
+            {bool? toggled}) =>
+        Semantics(
+          label: name,
+          button: true,
+          toggled: toggled,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: callback,
+            child: SizedBox.square(
+              dimension: targetSize,
+              child: Center(
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: locked
+                      ? null
+                      : const BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Color(0x7812161C),
+                          border: Border.fromBorderSide(
+                            BorderSide(width: 0.7, color: Color(0x4DFFFFFF)),
+                          ),
+                        ),
+                  child: Icon(
+                    icon,
+                    size: 20,
+                    color: locked ? Colors.white60 : Colors.white,
+                    shadows: locked
+                        ? const [Shadow(color: Colors.black54, blurRadius: 2)]
+                        : null,
                   ),
                 ),
               ),
             ),
           ),
-        ),
-      );
+        );
+
+    return SafeArea(
+      child: LayoutBuilder(builder: (context, bounds) {
+        if (bounds.maxHeight < targetSize) return const SizedBox.shrink();
+        final tools = <Widget>[
+          if (onLock != null)
+            button(
+              label,
+              onLock!,
+              locked ? Icons.lock_outlined : Icons.lock_open_outlined,
+              toggled: locked,
+            ),
+          if (onFit != null &&
+              (onLock == null || bounds.maxHeight >= targetSize * 2))
+            button(
+                zh ? '适应窗口' : 'Fit window', onFit!, Icons.fit_screen_outlined),
+        ];
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: Column(mainAxisSize: MainAxisSize.min, children: tools),
+          ),
+        );
+      }),
+    );
+  }
 }
 
 typedef DockAction = ({IconData icon, String label, VoidCallback onTap});
 
+// Keep the session and its input connection alive under this local touchpad.
+class SessionTouchpad extends StatelessWidget {
+  const SessionTouchpad({
+    super.key,
+    required this.peer,
+    required this.landscape,
+    required this.showDock,
+    required this.onExit,
+    required this.gestures,
+  });
+
+  final String peer;
+  final bool landscape, showDock;
+  final VoidCallback onExit;
+  final Widget Function(Widget) gestures;
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final hint = iosSecondary(context);
+    return ColoredBox(
+      color: iosPaper(context),
+      child: SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+              12, 0, landscape ? 84 : 12, showDock && !landscape ? 92 : 12),
+          child: LayoutBuilder(builder: (context, bounds) {
+            final compact = bounds.maxHeight < 190 || bounds.maxWidth < 260;
+            return Column(children: [
+              SizedBox(
+                height: bounds.maxHeight.clamp(0.0, 52.0).toDouble(),
+                child: Row(children: [
+                  if (!compact) ...[
+                    const SizedBox(width: 6),
+                    Icon(Icons.touch_app_outlined,
+                        color: iosAccent(context), size: 20),
+                    const SizedBox(width: 6),
+                  ],
+                  Expanded(
+                    child: Text(zh ? '遥控器 · $peer' : 'Controller · $peer',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: iosInk(context))),
+                  ),
+                  ConstrainedBox(
+                    constraints:
+                        BoxConstraints(maxWidth: bounds.maxWidth * .55),
+                    child: TextButton(
+                      onPressed: onExit,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(zh ? '返回画面' : 'Show desktop',
+                            style: TextStyle(color: iosAccent(context))),
+                      ),
+                    ),
+                  ),
+                ]),
+              ),
+              Expanded(
+                child: gestures(Container(
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: iosCard(context),
+                    borderRadius: BorderRadius.circular(iosCardRadius),
+                    border: Border.all(color: iosSeparator(context)),
+                  ),
+                  child: compact
+                      ? null
+                      : IgnorePointer(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.touch_app_outlined,
+                                      size: 32, color: hint),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                      zh
+                                          ? '单指移动 · 轻点左键'
+                                          : 'Slide to move · Tap to click',
+                                      style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w500,
+                                          color: iosInk(context))),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                      zh
+                                          ? '双指滚动 · 双指轻点右键'
+                                          : 'Two fingers to scroll or right-click',
+                                      style:
+                                          TextStyle(fontSize: 14, color: hint)),
+                                ]),
+                          ),
+                        ),
+                )),
+              ),
+            ]);
+          }),
+        ),
+      ),
+    );
+  }
+}
+
 class SessionDock extends StatefulWidget {
+  static const defaultTransparency = 40;
+  static const maxTransparency = 80;
+
   const SessionDock({
     super.key,
     required this.actions,
@@ -370,20 +503,22 @@ class SessionDock extends StatefulWidget {
     this.collapsed = false,
     this.atEnd = false,
     this.paused = false,
+    this.autoHideSeconds = 5,
+    this.backgroundTransparency = defaultTransparency,
     this.beforeTap,
     this.microphone,
     this.listeningStatus,
-    this.onHold,
-    this.onRelease,
     this.onHide,
     this.onShow,
   }) : assert(actions.length > 0);
 
   final List<DockAction> actions;
   final bool vertical, collapsed, atEnd, paused;
-  final DockAction? microphone;
+  final int autoHideSeconds;
+  final int backgroundTransparency;
+  final VoiceHold? microphone;
   final String? listeningStatus;
-  final VoidCallback? beforeTap, onHold, onRelease, onShow;
+  final VoidCallback? beforeTap, onShow;
   final ValueChanged<bool>? onHide;
 
   @override
@@ -402,12 +537,13 @@ class _SessionDockState extends State<SessionDock> {
   void _restartIdle() {
     _idle?.cancel();
     if (!_current ||
+        widget.autoHideSeconds <= 0 ||
         collapsed ||
         widget.paused ||
         widget.onHide == null ||
         widget.listeningStatus != null ||
         _touches.isNotEmpty) return;
-    _idle = Timer(const Duration(seconds: 5), () {
+    _idle = Timer(Duration(seconds: widget.autoHideSeconds), () {
       widget.onHide?.call(widget.atEnd);
     });
   }
@@ -429,6 +565,7 @@ class _SessionDockState extends State<SessionDock> {
     if (oldWidget.collapsed != collapsed ||
         oldWidget.vertical != vertical ||
         oldWidget.paused != widget.paused ||
+        oldWidget.autoHideSeconds != widget.autoHideSeconds ||
         oldWidget.listeningStatus != widget.listeningStatus) {
       _restartIdle();
     }
@@ -555,9 +692,25 @@ class _SessionDockState extends State<SessionDock> {
             )));
   }
 
+  // Keep icons legible against a high-contrast desktop at low tint strength.
+  List<Shadow>? _iconShadows(BuildContext context) {
+    final strength = (widget.backgroundTransparency - 50) /
+        (SessionDock.maxTransparency - 50);
+    if (strength <= 0) return null;
+    return [
+      Shadow(
+          color:
+              iosCard(context).withOpacity(strength.clamp(0.0, 1.0).toDouble()),
+          blurRadius: 3),
+    ];
+  }
+
   Widget _bar(
       BuildContext context, double extent, double open, Widget buttons) {
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final opacity = 1.0 -
+        widget.backgroundTransparency.clamp(0, SessionDock.maxTransparency) /
+            100;
     final radius = BorderRadius.circular(32);
     final show = Localizations.localeOf(context).languageCode == 'zh'
         ? '展开工具栏'
@@ -580,9 +733,11 @@ class _SessionDockState extends State<SessionDock> {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: dark
-                    ? const [Color(0xe52e2e30), Color(0xd91e1e20)]
-                    : const [Color(0xf4ffffff), Color(0xdffafafc)],
+                colors: [
+                  (dark ? const Color(0xff2e2e30) : Colors.white)
+                      .withOpacity(opacity),
+                  Color(dark ? 0xff1e1e20 : 0xfffafafc).withOpacity(opacity),
+                ],
               ),
             ),
             child: Stack(children: [
@@ -613,7 +768,10 @@ class _SessionDockState extends State<SessionDock> {
                   child: Opacity(
                     opacity: (1 - open * 2).clamp(0.0, 1.0),
                     child: Icon(Icons.home_rounded,
-                        size: 25, color: iosInk(context), semanticLabel: show),
+                        size: 25,
+                        color: iosInk(context),
+                        shadows: _iconShadows(context),
+                        semanticLabel: show),
                   ),
                 ),
             ]),
@@ -648,7 +806,9 @@ class _SessionDockState extends State<SessionDock> {
                       },
                       child: Center(
                           child: Icon(action.icon,
-                              size: 28, color: iosInk(context))),
+                              size: 28,
+                              color: iosInk(context),
+                              shadows: _iconShadows(context))),
                     ),
                   ),
                 ),
@@ -658,7 +818,7 @@ class _SessionDockState extends State<SessionDock> {
         ),
       );
 
-  Widget _voice(DockAction mic) {
+  Widget _voice(VoiceHold mic) {
     final status = widget.listeningStatus;
     final color =
         status != null ? const Color(0xffe33943) : const Color(0xff4496e7);
@@ -667,44 +827,33 @@ class _SessionDockState extends State<SessionDock> {
       liveRegion: status != null,
       value: status,
       child: Tooltip(
-        message: mic.label,
+        message: Localizations.localeOf(context).languageCode == 'zh'
+            ? '按住说话'
+            : 'Hold to talk',
         triggerMode: TooltipTriggerMode.manual,
-        child: Listener(
-          onPointerCancel: (_) => widget.onRelease?.call(),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              widget.beforeTap?.call();
-              mic.onTap();
-            },
-            onLongPress: widget.onHold == null
-                ? null
-                : () {
-                    widget.beforeTap?.call();
-                    widget.onHold!();
-                  },
-            onLongPressUp: widget.onRelease,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white38, width: 1),
-                gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [Color.alphaBlend(Colors.white12, color), color]),
-                boxShadow: [
-                  BoxShadow(
-                      color: color.withOpacity(.20),
-                      blurRadius: 12,
-                      offset: const Offset(0, 3)),
-                  const BoxShadow(color: Colors.black12, blurRadius: 2),
-                ],
-              ),
-              child: Icon(status == null ? mic.icon : Icons.stop_rounded,
-                  color: Colors.white, size: 28),
-            ),
+        child: mic.wrap(DecoratedBox(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white38, width: 1),
+            gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color.alphaBlend(Colors.white12, color), color]),
+            boxShadow: [
+              BoxShadow(
+                  color: color.withOpacity(.20),
+                  blurRadius: 12,
+                  offset: const Offset(0, 3)),
+              const BoxShadow(color: Colors.black12, blurRadius: 2),
+            ],
           ),
-        ),
+          child: Icon(
+              status == null
+                  ? Icons.mic_none_rounded
+                  : Icons.graphic_eq_rounded,
+              color: Colors.white,
+              size: 28),
+        )),
       ),
     );
   }
@@ -903,6 +1052,8 @@ class SessionMorePanel extends StatefulWidget {
     this.mobileActions,
     this.onDisplay,
     this.onMouse,
+    this.onController,
+    this.controller = false,
     required this.controls,
     required this.tools,
     required this.autoPip,
@@ -913,7 +1064,8 @@ class SessionMorePanel extends StatefulWidget {
   });
 
   final Widget? mobileActions;
-  final VoidCallback? onDisplay, onMouse;
+  final VoidCallback? onDisplay, onMouse, onController;
+  final bool controller;
   final List<Widget> controls, tools;
   final bool autoPip;
   final VoidCallback onPip, onHideToolbar, onDisconnect, onClose;
@@ -964,6 +1116,13 @@ class _SessionMorePanelState extends State<SessionMorePanel> {
                   title: Text(translate('Display')),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: widget.onDisplay),
+            if (widget.onController != null)
+              ListTile(
+                  leading: const Icon(Icons.touch_app_outlined),
+                  title: Text(widget.controller
+                      ? (zh ? '返回远程画面' : 'Show remote desktop')
+                      : (zh ? '遥控器模式' : 'Controller mode')),
+                  onTap: widget.onController),
             if (widget.onMouse != null)
               ListTile(
                   leading: const Icon(Icons.mouse_outlined),

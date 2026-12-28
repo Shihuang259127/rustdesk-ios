@@ -26,6 +26,9 @@ class _FfiModel extends Fake implements FfiModel {
 
 class _Canvas extends Fake implements CanvasModel {
   @override
+  bool get locked => false;
+
+  @override
   double get scale => 1.0;
 
   @override

@@ -224,6 +224,18 @@ class _GestureHelpState extends State<GestureHelp> {
                             ),
                           ),
                         ),
+                      if (iosLayout &&
+                          !_touchMode &&
+                          _virtualMouseMode.showVirtualMouse)
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          value: _virtualMouseMode.showButtons,
+                          title: Text(zh ? '显示鼠标左右键' : 'Show mouse buttons'),
+                          onChanged: (value) {
+                            _virtualMouseMode.setShowButtons(value);
+                            setState(() {});
+                          },
+                        ),
                       if (!_touchMode && _virtualMouseMode.showVirtualMouse)
                         Transform.translate(
                           offset: const Offset(-10.0, -12.0),

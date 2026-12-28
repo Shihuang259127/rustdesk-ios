@@ -14,6 +14,7 @@ import 'package:flutter_hbb/common/widgets/remote_input.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'ios_mouse_bar.dart';
 
 // Used for the wheel button and wheel scroll widgets
 const double _kSpaceToHorizontalEdge = 25;
@@ -43,11 +44,13 @@ Size _getSafeAreaSize(BuildContext context) {
 
 class FloatingMouseWidgets extends StatefulWidget {
   final FFI ffi;
-  final bool keyboardOpen;
+  // Null keeps the shared Android layout. iOS draws the wheel above the
+  // canvas so that a scroll cannot also move the remote pointer.
+  final bool? iosDock;
   const FloatingMouseWidgets({
     super.key,
     required this.ffi,
-    this.keyboardOpen = false,
+    this.iosDock,
   });
 
   @override
@@ -85,33 +88,36 @@ class _FloatingMouseWidgetsState extends State<FloatingMouseWidgets> {
   @override
   Widget build(BuildContext context) {
     final virtualMouseMode = _virtualMouseMode;
-    if (!virtualMouseMode.showVirtualMouse ||
-        (widget.keyboardOpen && !virtualMouseMode.showVirtualJoystick)) {
+    if (!virtualMouseMode.showVirtualMouse) {
       return const Offstage();
     }
-    return Stack(
-      children: [
-        FloatingWheel(
-          inputModel: _inputModel,
-          cursorModel: _cursorModel,
-        ),
-        if (virtualMouseMode.showVirtualJoystick)
-          VirtualJoystick(
-            cursorModel: _cursorModel,
-            inputModel: _inputModel,
-          ),
-        FloatingLeftRightButton(
-          isLeft: true,
-          inputModel: _inputModel,
-          cursorModel: _cursorModel,
-        ),
-        FloatingLeftRightButton(
-          isLeft: false,
-          inputModel: _inputModel,
-          cursorModel: _cursorModel,
-        ),
-      ],
-    );
+    Widget controls(IosMouseLayout? layout) => Stack(
+          children: [
+            if (layout == null)
+              FloatingWheel(
+                inputModel: _inputModel,
+                cursorModel: _cursorModel,
+              ),
+            if (virtualMouseMode.showVirtualJoystick)
+              VirtualJoystick(
+                cursorModel: _cursorModel,
+                inputModel: _inputModel,
+              ),
+            if (layout == null || virtualMouseMode.showButtons)
+              for (final left in [true, false])
+                FloatingLeftRightButton(
+                  isLeft: left,
+                  inputModel: _inputModel,
+                  cursorModel: _cursorModel,
+                  iosLayout: layout,
+                ),
+          ],
+        );
+    final dock = widget.iosDock;
+    if (dock == null) return controls(null);
+    return LayoutBuilder(
+        builder: (context, bounds) =>
+            controls(IosMouseLayout(context, bounds.biggest, dock: dock)));
   }
 }
 
@@ -370,8 +376,10 @@ class FloatingLeftRightButton extends StatefulWidget {
   final bool isLeft;
   final InputModel inputModel;
   final CursorModel cursorModel;
+  final IosMouseLayout? iosLayout;
   const FloatingLeftRightButton(
       {super.key,
+      this.iosLayout,
       required this.isLeft,
       required this.inputModel,
       required this.cursorModel});
@@ -404,7 +412,9 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   @override
   void initState() {
     super.initState();
+    if (widget.iosLayout != null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final currentOrientation = MediaQuery.of(context).orientation;
       _previousOrientation = currentOrientation;
       _resetPosition(currentOrientation);
@@ -413,6 +423,10 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
 
   @override
   void dispose() {
+    if (widget.iosLayout != null && _activePress != null) {
+      _cursorModel.blockEvents = false;
+      isSpecialHoldDragActive = false;
+    }
     _activePress = null;
     if (_remoteButtonDown) {
       _remoteButtonDown = false;
@@ -435,6 +449,15 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
       _resetPosition(currentOrientation);
     }
     _previousOrientation = currentOrientation;
+  }
+
+  @override
+  void didUpdateWidget(FloatingLeftRightButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final layout = widget.iosLayout;
+    if (layout != null && layout.bounds != oldWidget.iosLayout?.bounds) {
+      _resetPosition(MediaQuery.orientationOf(context));
+    }
   }
 
   double _getOffsetX(double w) {
@@ -480,6 +503,16 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   void _restorePosition(Orientation ori) {
     final ps = bind.getLocalFlutterOption(k: _getPositionKey(ori));
     final pos = _loadPositionFromString(ps);
+    final layout = widget.iosLayout;
+    if (layout != null) {
+      // Ignore the old auto-saved bottom row when it is behind the Dock.
+      // Temporary keyboard / orientation adjustments must not replace a drag.
+      final fallback = layout.buttons.topLeft + Offset(_isLeft ? 0 : 52, 0);
+      _position =
+          pos != null && layout.fit(pos, _buttonSize) == pos ? pos : fallback;
+      _preSavedPos = _position;
+      return;
+    }
     if (pos == null) {
       final size = _getSafeAreaSize(context);
       _position = Offset(_getOffsetX(size.width),
@@ -521,24 +554,33 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
     if (_lastBlockedRect != null) {
       _cursorModel.removeBlockedRect(_lastBlockedRect!);
     }
-    final newRect = Rect.fromLTWH(_position.dx, _position.dy,
-        _kLeftRightButtonWidth, _kLeftRightButtonHeight);
+    final newRect = _position & _buttonSize;
     _cursorModel.addBlockedRect(newRect);
     _lastBlockedRect = newRect;
   }
 
+  Size get _buttonSize => widget.iosLayout != null
+      ? const Size.square(44)
+      : const Size(_kLeftRightButtonWidth, _kLeftRightButtonHeight);
+
   void _onMoveUpdateDelta(Offset delta) {
-    final context = this.context;
-    final size = _getSafeAreaSize(context);
     Offset newPosition = _position + delta;
-    double minX = _kSpaceToHorizontalEdge;
-    double minY = _kSpaceToVerticalEdge;
-    double maxX = size.width - _kLeftRightButtonWidth - _kSpaceToHorizontalEdge;
-    double maxY = size.height - _kLeftRightButtonHeight - _kSpaceToVerticalEdge;
-    newPosition = Offset(
-      newPosition.dx.clamp(minX, maxX),
-      newPosition.dy.clamp(minY, maxY),
-    );
+    final layout = widget.iosLayout;
+    if (layout != null) {
+      newPosition = layout.fit(newPosition, _buttonSize);
+    } else {
+      final size = _getSafeAreaSize(context);
+      double minX = _kSpaceToHorizontalEdge;
+      double minY = _kSpaceToVerticalEdge;
+      double maxX =
+          size.width - _kLeftRightButtonWidth - _kSpaceToHorizontalEdge;
+      double maxY =
+          size.height - _kLeftRightButtonHeight - _kSpaceToVerticalEdge;
+      newPosition = Offset(
+        newPosition.dx.clamp(minX, maxX),
+        newPosition.dy.clamp(minY, maxY),
+      );
+    }
     final isPositionChanged = !(isDoubleEqual(newPosition.dx, _position.dx) &&
         isDoubleEqual(newPosition.dy, _position.dy));
     setState(() {
@@ -677,23 +719,34 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
             _trySavePosition();
           }
         },
-        child: Container(
-          width: _kLeftRightButtonWidth,
-          height: _kLeftRightButtonHeight,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: _kDefaultColor,
-            border: Border.all(
-                color: _isDown ? _kTapDownColor : _kDefaultBorderColor,
-                width: _kBorderWidth),
-            borderRadius: _isLeft
-                ? BorderRadius.horizontal(
-                    left: Radius.circular(_kLeftRightButtonHeight * 0.5))
-                : BorderRadius.horizontal(
-                    right: Radius.circular(_kLeftRightButtonHeight * 0.5)),
-          ),
-          child: _buildButtonIcon(),
-        ),
+        child: widget.iosLayout != null
+            ? Semantics(
+                button: true,
+                label: Localizations.localeOf(context).languageCode == 'zh'
+                    ? (_isLeft ? '鼠标左键' : '鼠标右键')
+                    : (_isLeft ? 'Left click' : 'Right click'),
+                onTap: () => _inputModel
+                    .tap(_isLeft ? MouseButtons.left : MouseButtons.right),
+                child: IosMouseKey(left: _isLeft, held: _isDown),
+              )
+            : Container(
+                width: _kLeftRightButtonWidth,
+                height: _kLeftRightButtonHeight,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: _kDefaultColor,
+                  border: Border.all(
+                      color: _isDown ? _kTapDownColor : _kDefaultBorderColor,
+                      width: _kBorderWidth),
+                  borderRadius: _isLeft
+                      ? BorderRadius.horizontal(
+                          left: Radius.circular(_kLeftRightButtonHeight * 0.5))
+                      : BorderRadius.horizontal(
+                          right:
+                              Radius.circular(_kLeftRightButtonHeight * 0.5)),
+                ),
+                child: _buildButtonIcon(),
+              ),
       ),
     );
   }

@@ -66,7 +66,10 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
   late final InputModel inputModel = ffi.inputModel;
   late final FfiModel ffiModel = ffi.ffiModel;
 
+  final bool trackpadOnly;
+
   RawTouchGestureDetectorRegion({
+    this.trackpadOnly = false,
     required this.child,
     required this.ffi,
     this.isCamera = false,
@@ -116,9 +119,11 @@ class _RawTouchGestureDetectorRegionState
   FFI get ffi => widget.ffi;
   FfiModel get ffiModel => widget.ffiModel;
   InputModel get inputModel => widget.inputModel;
-  bool get handleTouch => (isDesktop || isWebDesktop) || ffiModel.touchMode;
+  bool get handleTouch =>
+      !widget.trackpadOnly && (isDesktop || isWebDesktop || ffiModel.touchMode);
   SessionID get sessionId => ffi.sessionId;
-  bool get canvasLocked => isMobile && ffi.canvasModel.locked;
+  bool get canvasLocked =>
+      widget.trackpadOnly || (isMobile && ffi.canvasModel.locked);
   bool get _lockedTrackpad =>
       canvasLocked &&
       defaultTargetPlatform == TargetPlatform.iOS &&
@@ -133,8 +138,16 @@ class _RawTouchGestureDetectorRegionState
     );
   }
 
+  bool get _controllerBlocked =>
+      widget.trackpadOnly &&
+      (!inputModel.keyboardPerm ||
+          !inputModel.keyboardInputAllowed ||
+          inputModel.isViewOnly ||
+          inputModel.isViewCamera);
+
   bool isNotTouchBasedDevice() {
-    return !kTouchBasedDeviceKinds.contains(lastDeviceKind);
+    return _controllerBlocked ||
+        !kTouchBasedDeviceKinds.contains(lastDeviceKind);
   }
 
   // Mobile, mouse mode.
@@ -220,7 +233,7 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (ffiModel.touchMode && ffi.cursorModel.lastIsBlocked) {
+    if (handleTouch && ffiModel.touchMode && ffi.cursorModel.lastIsBlocked) {
       return;
     }
     if (handleTouch &&
@@ -321,7 +334,8 @@ class _RawTouchGestureDetectorRegionState
     }
 
     // mobile mouse mode or desktop touch screen
-    final isMobileMouseMode = isMobile && !ffiModel.touchMode;
+    final isMobileMouseMode =
+        isMobile && (widget.trackpadOnly || !ffiModel.touchMode);
     // We can't use `d.localPosition` here because it's always (0, 0) on desktop.
     final isDesktopInRemoteRect = (isDesktop || isWebDesktop) &&
         ffi.cursorModel.isInRemoteRect(_doubleFinerTapPosition);
@@ -336,7 +350,7 @@ class _RawTouchGestureDetectorRegionState
       return;
     }
     final mobile = isWeb ? !isWebDesktop : isMobile;
-    if (mobile && !ffiModel.touchMode) {
+    if (mobile && (widget.trackpadOnly || !ffiModel.touchMode)) {
       if (isSpecialHoldDragActive) return;
       if (!inputModel.keyboardPerm || inputModel.isViewCamera) return;
       _holdDragPressed = true;
@@ -350,7 +364,8 @@ class _RawTouchGestureDetectorRegionState
     }
     if (!handleTouch) {
       if (isSpecialHoldDragActive) return;
-      await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch);
+      await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch,
+          fullDisplay: widget.trackpadOnly);
     }
   }
 
@@ -400,7 +415,7 @@ class _RawTouchGestureDetectorRegionState
         await inputModel.sendMouse('down', MouseButtons.left);
       }
       await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
-    } else {
+    } else if (!widget.trackpadOnly) {
       final offset = ffi.cursorModel.offset;
       final cursorX = offset.dx;
       final cursorY = offset.dy;
@@ -427,7 +442,8 @@ class _RawTouchGestureDetectorRegionState
     if (inputModel.relativeMouseMode.value) {
       await inputModel.sendMobileRelativeMouseMove(d.delta.dx, d.delta.dy);
     } else {
-      await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch);
+      await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch,
+          fullDisplay: widget.trackpadOnly);
     }
   }
 
@@ -477,7 +493,8 @@ class _RawTouchGestureDetectorRegionState
       // Calculate delta manually to avoid the jumpy behavior.
       final delta = d.focalPoint - _lastSpecialHoldDragFocalPoint;
       _lastSpecialHoldDragFocalPoint = d.focalPoint;
-      await ffi.cursorModel.updatePan(delta * 2.0, d.focalPoint, handleTouch);
+      await ffi.cursorModel.updatePan(delta * 2.0, d.focalPoint, handleTouch,
+          fullDisplay: widget.trackpadOnly);
       return;
     }
 
@@ -554,6 +571,7 @@ class _RawTouchGestureDetectorRegionState
   get onThreeFingerVerticalDragUpdate => ffi.ffiModel.isPeerAndroid
       ? null
       : (d) {
+          if (_controllerBlocked) return;
           _mouseScrollIntegral += d.delta.dy / 4;
           if (_mouseScrollIntegral > 1) {
             inputModel.scroll(1);
@@ -604,6 +622,7 @@ class _RawTouchGestureDetectorRegionState
           GestureRecognizerFactoryWithHandlers<DoubleFinerTapGestureRecognizer>(
               () => DoubleFinerTapGestureRecognizer(), (instance) {
         instance
+          ..simultaneousOnly = _lockedTrackpad && !handleTouch
           ..onDoubleFinerTap = onDoubleFinerTap
           ..onDoubleFinerTapDown = onDoubleFinerTapDown;
       }),

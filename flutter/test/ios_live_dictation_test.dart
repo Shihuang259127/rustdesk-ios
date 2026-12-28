@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/mobile/widgets/ios_live_dictation.dart';
+import 'package:flutter_hbb/mobile/widgets/ios_voice_panel.dart';
 import 'package:flutter_hbb/mobile/widgets/mobile_surface.dart';
 import 'package:flutter_hbb/mobile/widgets/session_actions.dart';
 
@@ -34,10 +35,15 @@ void main() {
     });
   });
 
-  Future<DictationResult> start({Future<void> Function(String)? send}) {
+  Future<DictationResult> start(
+      {bool review = false,
+      Future<void> Function(String)? send,
+      Future<void> Function()? backspace}) {
     voice = IosLiveDictation(
       canSend: () => allowed,
+      live: !review,
       send: send ?? (text) async => sent.add(text),
+      backspace: backspace ?? () async => sent.add('<back>'),
       onChanged: () {},
     );
     addTearDown(voice.cancel);
@@ -46,6 +52,167 @@ void main() {
 
   tearDown(() {
     messenger.setMockMethodCallHandler(remoteChannel, null);
+  });
+
+  testWidgets('a held draft keeps revisions private until the final result',
+      (t) async {
+    final done = start(review: true);
+    await t.pump();
+    await event(text: '现在');
+    await t.pump(const Duration(seconds: 2));
+    await event(text: '先在这里');
+    expect(voice.draft, '先在这里');
+    voice.finish();
+    await event(text: '先在这里。\n');
+    await event();
+    expect(await done, DictationResult.draft);
+    expect(voice.draft, '先在这里。 ');
+    expect(calls, ['listen', 'finishListening', 'stopListening']);
+    expect(sent, isEmpty);
+  });
+
+  testWidgets('a draft can be discarded after silence, ignoring stale levels',
+      (t) async {
+    final done = start(review: true);
+    await t.pump();
+    for (final token in [id - 1, id]) {
+      await messenger.handlePlatformMessage(
+          remoteChannel.name,
+          const StandardMethodCodec().encodeMethodCall(
+              MethodCall('liveLevel', {'id': token, 'level': .76})),
+          (_) {});
+      expect(voice.level.value, token == id ? .76 : 0);
+    }
+    await event(text: '只在手机上');
+    await event();
+    expect(voice.level.value, 0);
+    voice.cancel();
+    await event(text: '迟到的文字');
+    expect(await done, DictationResult.cancelled);
+    expect(voice.draft, isEmpty);
+    expect(sent, isEmpty);
+  });
+
+  testWidgets('an interruption preserves the choice to edit until release',
+      (t) async {
+    final done = start(review: true);
+    await t.pump();
+    await event(text: '还没说完');
+    await event(error: true);
+    expect(voice.ended, isTrue);
+    expect(calls, ['listen']);
+    voice.finish();
+    expect(await done, DictationResult.draft);
+    expect(voice.draft, '还没说完');
+    expect(sent, isEmpty);
+  });
+
+  testWidgets('a held draft is lost when control permission is revoked',
+      (t) async {
+    final done = start(review: true);
+    await t.pump();
+    await event(text: '临时文字');
+    allowed = false;
+    voice.finish();
+    expect(await done, DictationResult.cancelled);
+    expect(voice.draft, isEmpty);
+    expect(sent, isEmpty);
+  });
+
+  testWidgets('the Dock retains the gesture through slide, return and cancel',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.reset);
+    final level = ValueNotifier<double>(.4);
+    addTearDown(level.dispose);
+    var slide = VoiceSlide.listen;
+    var held = false;
+    final releases = <VoiceSlide>[];
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(body: StatefulBuilder(builder: (context, update) {
+        return Stack(fit: StackFit.expand, children: [
+          Align(
+              alignment: Alignment.bottomCenter,
+              child: SessionDock(
+                actions: [(icon: Icons.keyboard, label: 'Keys', onTap: () {})],
+                microphone: VoiceHold(
+                  start: () => update(() => held = true),
+                  move: (details) => update(() => slide =
+                      VoiceSlide.fromDrag(details, MediaQuery.sizeOf(context))),
+                  cancel: () => update(() => held = false),
+                  release: () => update(() {
+                    held = false;
+                    releases.add(slide);
+                  }),
+                ),
+              )),
+          if (held)
+            IosVoicePanel(
+                slide: slide, level: level, started: true, finishing: false),
+        ]);
+      })),
+    ));
+    for (final cancel in [false, true]) {
+      final press =
+          await t.startGesture(t.getCenter(find.byTooltip('Hold to talk')));
+      await t.pump(const Duration(milliseconds: 600));
+      await t.pump();
+      expect(find.text('Release to finish · Slide up for options'),
+          findsOneWidget);
+      await press.moveBy(const Offset(0, -80));
+      await t.pump();
+      expect(find.text('Release to discard'), findsOneWidget);
+      await press.moveBy(const Offset(85, 0));
+      await t.pump();
+      expect(find.text('Release to edit'), findsOneWidget);
+      await press.moveBy(const Offset(-85, 80));
+      await t.pump();
+      expect(slide, VoiceSlide.listen);
+      if (cancel) {
+        await press.cancel();
+      } else {
+        await press.up();
+      }
+      await t.pumpAndSettle();
+      expect(find.byType(IosVoicePanel), findsNothing);
+    }
+    expect(releases, [VoiceSlide.listen]);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('landscape slide targets follow the right-aligned panel', () {
+    VoiceSlide at(double x) => VoiceSlide.fromDrag(
+        LongPressMoveUpdateDetails(
+            globalPosition: Offset(x, 190),
+            offsetFromOrigin: Offset(x - 755, 0)),
+        const Size(844, 390));
+    expect(at(750), VoiceSlide.listen);
+    expect(at(660), VoiceSlide.edit);
+    expect(at(530), VoiceSlide.discard);
+  });
+
+  testWidgets('Dock timer can be disabled or changed while visible', (t) async {
+    var hidden = 0;
+    Widget dock(int seconds) => MaterialApp(
+          home: Scaffold(
+            bottomNavigationBar: SessionDock(
+              autoHideSeconds: seconds,
+              onHide: (_) => hidden++,
+              actions: [(icon: Icons.keyboard, label: 'Keys', onTap: () {})],
+            ),
+          ),
+        );
+    await t.pumpWidget(dock(5));
+    await t.pump(const Duration(seconds: 4));
+    await t.pumpWidget(dock(0));
+    await t.pump(const Duration(minutes: 1));
+    expect(hidden, 0);
+    await t.pumpWidget(dock(10));
+    await t.pump(const Duration(seconds: 9));
+    expect(hidden, 0);
+    await t.pump(const Duration(seconds: 1));
+    expect(hidden, 1);
   });
 
   testWidgets('Dock shrinks without losing the microphone or tapping tools',
@@ -61,21 +228,20 @@ void main() {
           return SessionDock(
             collapsed: hidden,
             onShow: () => update(() => hidden = false),
-            microphone: (
-              icon: Icons.mic_none_rounded,
-              label: held ? 'Stop' : 'Speak',
-              onTap: () => taps++,
+            microphone: VoiceHold(
+              start: () => update(() => held = true),
+              move: (_) {},
+              cancel: () => update(() => held = false),
+              release: () => update(() {
+                releases++;
+                held = false;
+              }),
             ),
             listeningStatus: held ? 'Listening' : null,
             atEnd: atEnd,
             onHide: (end) => update(() {
               atEnd = end;
               hidden = true;
-            }),
-            onHold: () => update(() => held = true),
-            onRelease: () => update(() {
-              releases++;
-              held = false;
             }),
             actions: [
               for (final name in ['Keys', 'Enter', 'Tab', 'More'])
@@ -85,13 +251,17 @@ void main() {
         }),
       ),
     ));
-    final speak = find.byTooltip('Speak');
+    final speak = find.byTooltip('Hold to talk');
     final position = t.getCenter(speak);
+    await t.tap(speak);
+    await t.pumpAndSettle();
+    expect(held, isFalse);
+    expect(releases, 0);
     final press = await t.startGesture(position);
     await t.pump(const Duration(milliseconds: 600));
     await t.pumpAndSettle();
-    expect(t.getCenter(find.byTooltip('Stop')), position);
-    expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
+    expect(t.getCenter(find.byTooltip('Hold to talk')), position);
+    expect(find.byIcon(Icons.graphic_eq_rounded), findsOneWidget);
     await press.up();
     await t.pumpAndSettle();
     expect(releases, 1);
@@ -152,10 +322,11 @@ void main() {
               vertical: true,
               collapsed: hidden,
               onShow: () => update(() => hidden = false),
-              microphone: (
-                icon: Icons.mic_none_rounded,
-                label: live ? 'Stop' : 'Speak',
-                onTap: () => update(() => live = !live),
+              microphone: VoiceHold(
+                start: () => update(() => live = true),
+                release: () => update(() => live = false),
+                cancel: () => update(() => live = false),
+                move: (_) {},
               ),
               listeningStatus: live ? 'Listening' : null,
               atEnd: atEnd,
@@ -174,7 +345,7 @@ void main() {
       ])),
     ));
     final center = t.getCenter(find.byTooltip('Tab'));
-    final voice = t.getCenter(find.byTooltip('Speak'));
+    final voice = t.getCenter(find.byTooltip('Hold to talk'));
     expect(center.dx, inInclusiveRange(700, 800));
     expect(center.dx, voice.dx);
     expect(center.dy, greaterThan(voice.dy));
@@ -186,12 +357,14 @@ void main() {
     await t.dragFrom(center, const Offset(65, 0));
     await t.pumpAndSettle();
     expect(hidden, isFalse);
-    await t.tapAt(voice);
+    final hold = await t.startGesture(voice);
+    await t.pump(const Duration(milliseconds: 600));
     await t.pumpAndSettle();
     await t.pump(const Duration(seconds: 6));
+    expect(live, isTrue);
     expect(hidden, isFalse);
     paused = true;
-    await t.tapAt(voice);
+    await hold.up();
     await t.pumpAndSettle();
     await t.pump(const Duration(seconds: 6));
     expect(hidden, isFalse);
@@ -202,7 +375,7 @@ void main() {
       await t.dragFrom(center, swipe);
       await t.pumpAndSettle();
       expect((t.getCenter(home).dy - voice.dy) * direction, greaterThan(100));
-      expect(find.byTooltip('Speak'), findsNothing);
+      expect(find.byTooltip('Hold to talk'), findsNothing);
       await t.tapAt(voice);
       await t.drag(home, -swipe);
       await t.pumpAndSettle();
@@ -251,54 +424,112 @@ void main() {
   test('existing preferences default to live input and preserve opt-out', () {
     final prefs = SessionActions('{"auto":true,"k0":"Ctrl + S"}');
     expect(prefs.liveDictation, isTrue);
+    expect(prefs.dockAutoHide, isTrue);
+    expect(prefs.dockSeconds, 5);
+    expect(SessionActions('{"dockSeconds":-2}').dockSeconds, 5);
+    prefs.dockAutoHide = false;
+    prefs.dockSeconds = 15;
     prefs.liveDictation = false;
     final saved = SessionActions(prefs.encode());
     expect(saved.liveDictation, isFalse);
+    expect(saved.dockAutoHide, isFalse);
+    expect(saved.dockSeconds, 15);
     expect(saved.autoPip, isTrue);
     expect(saved.keys.first, 'Ctrl + S');
   });
 
-  testWidgets('only stable new text is typed, with no implicit key presses',
+  testWidgets(
+      'hold streams the first partial and release finishes without Enter',
       (t) async {
     final done = start();
     await t.pump();
-    await event(text: '我想去北');
-    await event(text: '我想去北京');
-    await event(text: '我想去北海');
-    await event(text: '我想去北海');
+    await event(text: '我想');
     await t.pump();
-    expect(sent, ['我想去北']);
-    await t.pump(const Duration(milliseconds: 700));
-    expect(sent, ['我想去北', '海']);
+    expect(sent, ['我想']);
+    await event(text: '我想去北京');
+    await t.pump();
+    await event(text: '我想去北京');
+    voice.finish();
     await event(text: '我想去北海\n看看');
     await event();
     expect(await done, DictationResult.sent);
-    expect(sent.join(), '我想去北海 看看');
-    expect(calls, ['listen', 'stopListening']);
+    expect(sent, ['我想', '去北京', '<back>', '海 看看']);
+    expect(calls, ['listen', 'finishListening', 'stopListening']);
   });
 
-  testWidgets('stop waits for final words and ordered input before completing',
+  testWidgets('edit removes only this hold, keeping the final words locally',
+      (t) async {
+    final done = start();
+    await t.pump();
+    await event(text: '你好👨‍👧');
+    await t.pump();
+    expect(sent, ['你好👨‍👧']);
+    voice.finish(edit: true);
+    await event(text: '你好，明天见。');
+    await event();
+    expect(await done, DictationResult.draft);
+    expect(voice.draft, '你好，明天见。');
+    expect(sent, ['你好👨‍👧', '<back>', '<back>', '<back>']);
+  });
+
+  testWidgets('discard drains an in-flight insert and skips queued words',
       (t) async {
     final first = Completer<void>();
     final done = start(send: (text) async {
       sent.add(text);
-      if (sent.length == 1) await first.future;
+      await first.future;
+    });
+    await t.pump();
+    await event(text: '去');
+    await t.pump();
+    await event(text: '去北京');
+    voice.finish(discard: true);
+    voice.finish();
+    await t.pump();
+    expect(sent, ['去']);
+    expect(calls, ['listen', 'stopListening']);
+    first.complete();
+    expect(await done, DictationResult.discarded);
+    expect(sent, ['去', '<back>']);
+    expect(voice.draft, isEmpty);
+  });
+
+  testWidgets('permission loss during discard stops the remaining keys',
+      (t) async {
+    final done = start(backspace: () async {
+      sent.add('<back>');
+      allowed = false;
+    });
+    await t.pump();
+    await event(text: '临时文字');
+    await t.pump();
+    await event();
+    voice.finish(discard: true);
+    expect(await done, DictationResult.cancelled);
+    expect(sent, ['临时文字', '<back>']);
+  });
+
+  testWidgets('finish waits for an outstanding insert before correcting it',
+      (t) async {
+    final first = Completer<void>();
+    final done = start(send: (text) async {
+      sent.add(text);
+      await first.future;
     });
     await t.pump();
     await event(text: 'hi 👨');
-    await event(text: 'hi 👨‍👧');
     await t.pump();
-    expect(sent, ['hi ']);
+    await event(text: 'hi 👨‍👧');
     final stopped = voice.finish();
     voice.finish();
     await event(text: 'hi 👨‍👧!');
     await event();
     await t.pump();
-    expect(sent, ['hi ']);
+    expect(sent, ['hi 👨']);
     first.complete();
     expect(await stopped, DictationResult.sent);
     expect(await done, DictationResult.sent);
-    expect(sent.join(), 'hi 👨‍👧!');
+    expect(sent, ['hi 👨', '<back>', '👨‍👧!']);
     expect(calls, ['listen', 'finishListening', 'stopListening']);
   });
 
@@ -327,6 +558,7 @@ void main() {
     await t.pump();
     final old = id;
     await event(text: '上一段话');
+    await t.pump();
     voice.cancel();
     expect(await first, DictationResult.cancelled);
     final second = start();
@@ -334,9 +566,10 @@ void main() {
     await event(text: '不能发给新会话', attempt: old);
     await event(attempt: old);
     await event(text: '新会话');
+    voice.finish();
     await event();
     expect(await second, DictationResult.sent);
-    expect(sent, ['新会话']);
+    expect(sent, ['上一段话', '新会话']);
   });
 
   testWidgets('a send error stops the queue and blocks a pending Enter',
@@ -346,33 +579,34 @@ void main() {
       throw StateError('session closed');
     });
     await t.pump();
-    await event(text: '第一段');
-    await event(text: '第一段第二段');
-    await event();
+    await event(text: '第一段第二');
+    await t.pump();
     expect(await done, DictationResult.failed);
-    expect(sent, ['第一段']);
+    expect(sent, ['第一段第二']);
   });
 
-  testWidgets('a late revision never deletes or repeats remote text',
+  testWidgets('a late Mandarin revision replaces only the changed suffix',
       (t) async {
     final done = start();
     await t.pump();
-    await event(text: '现在');
-    await t.pump(const Duration(milliseconds: 700));
-    await event(text: '先在这里');
+    await event(text: '请现在');
+    await t.pump();
+    await event(text: '请先在这里');
+    await t.pump();
     await event();
-    expect(await done, DictationResult.revised);
-    expect(sent, ['现在']);
+    expect(voice.ended, isTrue);
+    voice.finish();
+    expect(await done, DictationResult.sent);
+    expect(sent, ['请现在', '<back>', '<back>', '先在这里']);
   });
 
-  testWidgets('permission loss discards pending text and stale callbacks',
+  testWidgets('permission loss drops pending text and stale callbacks',
       (t) async {
     final done = start();
     await t.pump();
     await event(text: '上一段', attempt: id - 1);
-    await event(text: '还没确认');
     allowed = false;
-    await t.pump(const Duration(seconds: 1));
+    await event(text: '还没确认');
     expect(await done, DictationResult.cancelled);
     allowed = true;
     await event(text: '迟到的文字');
@@ -380,27 +614,31 @@ void main() {
     expect(sent, isEmpty);
   });
 
-  testWidgets('background cancellation drops a pending final result',
+  testWidgets(
+      'background cancellation cannot backspace or submit pending edits',
       (t) async {
     final done = start();
     await t.pump();
-    await event(text: '不能发送');
+    await event(text: '已经输入');
+    await t.pump();
     voice.finish();
     voice.cancel();
+    await event(text: '不能发送');
     await event();
     await t.pump(const Duration(seconds: 2));
     expect(await done, DictationResult.cancelled);
-    expect(sent, isEmpty);
+    expect(sent, ['已经输入']);
   });
 
-  testWidgets('an interrupted recognizer never submits the pending draft',
+  testWidgets('an interrupted recognizer does not invent a rollback',
       (t) async {
     final done = start();
     await t.pump();
     await event(text: '未完成');
     await event(error: true);
+    voice.finish();
     expect(await done, DictationResult.failed);
-    expect(sent, isEmpty);
+    expect(sent, ['未完成']);
   });
 
   testWidgets('missing final event cannot keep the microphone running',

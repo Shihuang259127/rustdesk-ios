@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../common.dart';
 import '../../models/input_model.dart';
 import 'mobile_surface.dart';
+import 'ios_voice_panel.dart';
 import 'ios_shortcuts.dart';
 import 'session_actions.dart';
 
@@ -29,12 +30,14 @@ class IosSessionKeyboard extends StatefulWidget {
     required this.extended,
     required this.shortcuts,
     required this.onAction,
+    this.voice,
     required this.pinned,
     required this.onPin,
   });
 
   final KeyboardPanel? panel;
   final bool onRight;
+  final VoiceHold? voice;
   final ValueChanged<KeyboardPanel?> onPanel;
   final bool Function() canSend;
   final InputModel input;
@@ -104,7 +107,7 @@ class _IosSessionKeyboardState extends State<IosSessionKeyboard> {
   Color get _ink => iosInk(context);
   Color get _muted => iosSecondary(context);
 
-  Widget _key(String label, VoidCallback tap,
+  Widget _key(String label, VoidCallback? tap,
       {bool selected = false,
       bool shortcut = false,
       String? hint,
@@ -137,11 +140,13 @@ class _IosSessionKeyboardState extends State<IosSessionKeyboard> {
           child: InkWell(
             splashFactory: NoSplash.splashFactory,
             highlightColor: _ink.withOpacity(.12),
-            onTap: () {
-              if (!widget.canSend()) return;
-              if (tile && isIOS) HapticFeedback.lightImpact();
-              tap();
-            },
+            onTap: tap == null
+                ? null
+                : () {
+                    if (!widget.canSend()) return;
+                    if (tile && isIOS) HapticFeedback.lightImpact();
+                    tap();
+                  },
             child: Center(
                 child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 3),
@@ -373,9 +378,9 @@ class _IosSessionKeyboardState extends State<IosSessionKeyboard> {
         _key(translate(widget.pinned ? 'Unpin Toolbar' : 'Pin Toolbar'),
             widget.onPin,
             shortcut: true, selected: widget.pinned),
-        _key(QuickAction.voice.title,
-            () => widget.onAction(QuickAction.voice, 0),
-            shortcut: true),
+        if (widget.voice case final voice?)
+          voice.wrap(_key(_zh ? '按住说话' : 'Hold to talk', null, shortcut: true),
+              allowed: widget.canSend),
       ],
     ];
     const pageSize = 6;
@@ -444,9 +449,9 @@ class _IosSessionKeyboardState extends State<IosSessionKeyboard> {
               onPressed: _page == count - 1 ? null : () => move(1),
             ),
           ] else
-            Flexible(
+            Expanded(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 3),
                 child: Text(widget.isMac ? 'macOS' : widget.peerPlatform,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -460,7 +465,7 @@ class _IosSessionKeyboardState extends State<IosSessionKeyboard> {
                 child: TextButton(
                     style: TextButton.styleFrom(
                         foregroundColor: _ink,
-                        padding: const EdgeInsets.symmetric(horizontal: 5)),
+                        padding: const EdgeInsets.symmetric(horizontal: 3)),
                     onPressed: () => widget.onAction(QuickAction.settings, 0),
                     child: FittedBox(
                         fit: BoxFit.scaleDown,
@@ -542,13 +547,17 @@ class _IosSessionKeyboardState extends State<IosSessionKeyboard> {
               icon: const Icon(Icons.keyboard_tab_rounded, size: 21),
               onPressed: () => _send('VK_TAB'),
             ),
-            IconButton(
-              tooltip: _zh ? '语音输入' : 'Dictate',
-              icon: Icon(Icons.mic_none_rounded, color: iosAccent(context)),
-              onPressed: () {
-                if (widget.canSend()) widget.onAction(QuickAction.voice, 0);
-              },
-            ),
+            if (widget.voice case final voice?)
+              voice.wrap(
+                  Tooltip(
+                    triggerMode: TooltipTriggerMode.manual,
+                    message: _zh ? '按住说话' : 'Hold to talk',
+                    child: SizedBox.square(
+                        dimension: 44,
+                        child: Icon(Icons.mic_none_rounded,
+                            color: iosAccent(context))),
+                  ),
+                  allowed: widget.canSend),
             close,
           ]));
     }

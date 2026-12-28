@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/mobile/pages/server_page.dart';
 import 'package:flutter_hbb/mobile/pages/settings_page.dart';
 import 'package:flutter_hbb/web/settings_page.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import '../../common.dart';
 import '../../common/widgets/chat_page.dart';
@@ -75,9 +76,6 @@ class HomePageState extends State<HomePage> {
           centerTitle: !atHome,
           titleSpacing: atHome ? 20 : null,
           automaticallyImplyLeading: !atHome,
-          leading: !atHome && _selectedIndex != 0
-              ? BackButton(onPressed: () => setState(() => _selectedIndex = 0))
-              : null,
           title: atHome && !bind.isCustomClient()
               ? ListenableBuilder(
                   listenable: gFFI.serverModel,
@@ -86,7 +84,8 @@ class HomePageState extends State<HomePage> {
                     // Outgoing-only iOS clients can have no registration sample.
                     if (status == 0) {
                       return Row(mainAxisSize: MainAxisSize.min, children: [
-                        loadIcon(26),
+                        SvgPicture.asset('assets/icon.svg',
+                            width: 26, height: 26),
                         const SizedBox(width: 9),
                         Flexible(
                             child: Text(bind.mainGetAppNameSync(),
@@ -137,8 +136,7 @@ class HomePageState extends State<HomePage> {
                 IconButton(
                     icon: const Icon(Icons.settings_outlined, size: 26),
                     tooltip: translate('Settings'),
-                    onPressed: () =>
-                        setState(() => _selectedIndex = _pages.length - 1)),
+                    onPressed: () => SettingsPage.open(context)),
                 ..._pages.last.appBarActions,
               ])
                 Padding(

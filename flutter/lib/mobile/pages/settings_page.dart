@@ -20,6 +20,7 @@ import '../../models/platform_model.dart';
 import '../widgets/deploy_dialog.dart';
 import '../../models/shortcut_model.dart';
 import '../widgets/dialog.dart';
+import '../widgets/ios_voice_panel.dart' show VoiceHold;
 import '../widgets/mobile_surface.dart';
 import '../widgets/session_actions.dart';
 import 'home_page.dart';
@@ -31,6 +32,16 @@ enum _SettingsDetail { p2p, about }
 class SettingsPage extends StatefulWidget implements PageShape {
   SettingsPage() : _detail = null;
   SettingsPage._section(this._detail);
+
+  static void open(BuildContext context) {
+    FocusScope.of(context).unfocus();
+    Navigator.push(
+      context,
+      _settingsRoute((_) => ChangeNotifierProvider.value(
+          value: gFFI.ffiModel, child: SettingsPage())),
+    );
+  }
+
   final _SettingsDetail? _detail;
 
   @override
@@ -408,9 +419,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             title: Text(translate('Manage trusted devices')),
             trailing: Icon(Icons.arrow_forward_ios),
             onPressed: (context) {
-              Navigator.push(context, MaterialPageRoute(builder: (context) {
-                return _ManageTrustedDevices();
-              }));
+              Navigator.push(context,
+                  _settingsRoute((_) => const _ManageTrustedDevices()));
             })
     ];
     final List<AbstractSettingsTile> shareScreenTiles = [
@@ -903,7 +913,9 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               : null,
           leading: _icon(Icons.translate),
           onPressed: (context) {
-            showLanguageSettings(gFFI.dialogManager);
+            showLanguageSettings(gFFI.dialogManager, () {
+              if (iosLayout && mounted) setState(() {});
+            });
           }),
       if (!iosLayout)
         SettingsTile(
@@ -920,46 +932,90 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     ];
     String shortcutState() =>
         translate(ShortcutModel.isEnabled() ? 'On' : 'Off');
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final prefs = iosLayout && !incomingOnly && !disabledSettings
+        ? SessionActions(bind.mainGetLocalOption(key: SessionActions.option))
+        : null;
+    Future<void> saveSession(void Function(SessionActions) update) async {
+      final actions =
+          SessionActions(bind.mainGetLocalOption(key: SessionActions.option));
+      update(actions);
+      await bind.mainSetLocalOption(
+          key: SessionActions.option, value: actions.encode());
+      if (mounted) setState(() {});
+    }
+
+    String delayLabel(int seconds) => zh ? '$seconds 秒' : '$seconds s';
+    final transparencyLabel =
+        zh ? 'Dock 背景透明度' : 'Dock background transparency';
     final session = <AbstractSettingsTile>[
-      if (iosLayout && !incomingOnly && !disabledSettings)
+      if (prefs != null) ...[
         SettingsTile.switchTile(
           leading: _icon(Icons.picture_in_picture_alt_outlined),
-          title: Text(Localizations.localeOf(context).languageCode == 'zh'
-              ? '切换应用时进入画中画'
-              : 'Start Picture in Picture automatically'),
-          initialValue: SessionActions(
-                  bind.mainGetLocalOption(key: SessionActions.option))
-              .autoPip,
-          onToggle: (value) async {
-            final actions = SessionActions(
-                bind.mainGetLocalOption(key: SessionActions.option))
-              ..autoPip = value;
-            await bind.mainSetLocalOption(
-                key: SessionActions.option, value: actions.encode());
-            if (mounted) setState(() {});
-          },
+          title: Text(
+              zh ? '切换应用时进入画中画' : 'Start Picture in Picture automatically'),
+          initialValue: prefs.autoPip,
+          onToggle: (value) => saveSession((a) => a.autoPip = value),
         ),
-      if (iosLayout && !incomingOnly && !disabledSettings)
         SettingsTile.switchTile(
           leading: _icon(Icons.mic_none_rounded),
-          title: Text(Localizations.localeOf(context).languageCode == 'zh'
-              ? '实时听写'
-              : 'Live dictation'),
-          description: Text(Localizations.localeOf(context).languageCode == 'zh'
-              ? '边说边输入到电脑。关闭后，先预览再发送。'
-              : 'Type as you speak. Turn off to review before sending.'),
-          initialValue: SessionActions(
-                  bind.mainGetLocalOption(key: SessionActions.option))
-              .liveDictation,
-          onToggle: (value) async {
-            final actions = SessionActions(
-                bind.mainGetLocalOption(key: SessionActions.option))
-              ..liveDictation = value;
-            await bind.mainSetLocalOption(
-                key: SessionActions.option, value: actions.encode());
-            if (mounted) setState(() {});
+          title: Text(zh ? '实时听写' : 'Live dictation'),
+          description: Text(zh
+              ? '长按麦克风边说边输入，松手完成。关闭后，松手先编辑。'
+              : 'Hold to type as you speak. Turn off to review on release.'),
+          initialValue: prefs.liveDictation,
+          onToggle: (value) => saveSession((a) => a.liveDictation = value),
+        ),
+        SettingsTile.switchTile(
+          leading: _icon(Icons.dock_rounded),
+          title: Text(zh ? '自动隐藏 Dock' : 'Auto-hide Dock'),
+          initialValue: prefs.dockAutoHide,
+          onToggle: (value) => saveSession((a) => a.dockAutoHide = value),
+        ),
+        if (prefs.dockAutoHide)
+          SettingsTile(
+            leading: _icon(Icons.timer_outlined),
+            title: Text(zh ? '隐藏等待时间' : 'Hide after'),
+            trailing: _iosSettingValue(context, delayLabel(prefs.dockSeconds)),
+            onPressed: (ctx) async {
+              final seconds = await showModalBottomSheet<int>(
+                context: ctx,
+                backgroundColor: iosCard(ctx),
+                shape: const RoundedRectangleBorder(
+                    borderRadius:
+                        BorderRadius.vertical(top: Radius.circular(20))),
+                builder: (sheet) => SafeArea(
+                  top: false,
+                  child: ListView(shrinkWrap: true, children: [
+                    for (final delay in SessionActions.dockDelays)
+                      ListTile(
+                        title: Text(delayLabel(delay)),
+                        trailing: delay == prefs.dockSeconds
+                            ? const Icon(Icons.check_rounded)
+                            : null,
+                        onTap: () => Navigator.pop(sheet, delay),
+                      ),
+                  ]),
+                ),
+              );
+              if (mounted && seconds != null && seconds != prefs.dockSeconds) {
+                await saveSession((a) => a.dockSeconds = seconds);
+              }
+            },
+          ),
+        SettingsTile(
+          leading: _icon(Icons.opacity_rounded),
+          title: Text(transparencyLabel),
+          trailing: _iosSettingValue(context, '${prefs.dockTransparency}%'),
+          onPressed: (ctx) async {
+            final value = await _editDockTransparency(
+                ctx, transparencyLabel, prefs.dockTransparency);
+            if (mounted && value != prefs.dockTransparency) {
+              await saveSession((a) => a.dockTransparency = value);
+            }
           },
         ),
+      ],
       if (!disabledSettings)
         SettingsTile.navigation(
           leading: _icon(Icons.keyboard_outlined),
@@ -1217,7 +1273,16 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         ),
       if (!iosLayout) about,
     ];
-    return _settingsList(context, sections);
+    final list = _settingsList(context, sections);
+    // Incoming-only clients already have a root Scaffold in HomePage.
+    if (!iosLayout || incomingOnly) return list;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(translate('Settings')),
+        actions: [...widget.appBarActions, const SizedBox(width: 4)],
+      ),
+      body: SafeArea(top: false, child: list),
+    );
   }
 
   SettingsTile _themeTile() {
@@ -1319,6 +1384,97 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   }
 }
 
+Future<int> _editDockTransparency(
+    BuildContext context, String label, int initial) async {
+  var value = initial;
+  final zh = Localizations.localeOf(context).languageCode == 'zh';
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: iosCard(context),
+    shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+    builder: (sheet) => SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(18, 8, 18, 14),
+        child: StatefulBuilder(builder: (context, update) {
+          return Column(mainAxisSize: MainAxisSize.min, children: [
+            Row(children: [
+              Expanded(
+                  child: Text(label,
+                      style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                          color: iosInk(context)))),
+              TextButton(
+                onPressed: () => Navigator.pop(sheet),
+                child: Text(zh ? '完成' : 'Done',
+                    style: TextStyle(color: iosAccent(context))),
+              ),
+            ]),
+            const SizedBox(height: 6),
+            _dockPreview(value),
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(
+                child: Slider.adaptive(
+                  value: value.toDouble(),
+                  max: SessionDock.maxTransparency.toDouble(),
+                  activeColor: iosAccent(context),
+                  semanticFormatterCallback: (v) => '${v.round()}%',
+                  onChanged: (v) => update(() => value = v.round()),
+                ),
+              ),
+              SizedBox(
+                  width: 50,
+                  child: Text('$value%',
+                      textAlign: TextAlign.end,
+                      style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: iosInk(context)))),
+            ]),
+          ]);
+        }),
+      ),
+    ),
+  );
+  return value;
+}
+
+Widget _dockPreview(int transparency) => ExcludeSemantics(
+      child: IgnorePointer(
+        child: Container(
+          height: 108,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.only(top: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xff172442), Color(0xff4582c7), Color(0xffc0e6ed)],
+            ),
+          ),
+          child: SessionDock(
+            backgroundTransparency: transparency,
+            microphone: VoiceHold(
+                start: () {}, release: () {}, cancel: () {}, move: (_) {}),
+            actions: [
+              for (final icon in const [
+                Icons.keyboard_outlined,
+                Icons.keyboard_return_rounded,
+                Icons.keyboard_tab_rounded,
+                Icons.more_horiz_rounded
+              ])
+                (icon: icon, label: '', onTap: () {}),
+            ],
+          ),
+        ),
+      ),
+    );
+
 Widget _iosSettingValue(BuildContext context, String value,
         {bool enabled = true}) =>
     Row(mainAxisSize: MainAxisSize.min, children: [
@@ -1340,6 +1496,9 @@ MaterialPageRoute<void> _settingsRoute(WidgetBuilder builder) =>
       if (!iosLayout) return builder(context);
       final theme = Theme.of(context);
       final ink = iosInk(context);
+      // MaterialPageRoute already supplies the interactive iOS leading-edge
+      // gesture. Also accept a deliberate left swipe across the settings list.
+      double travel = 0;
       return Theme(
         data: theme.copyWith(
           scaffoldBackgroundColor: iosPaper(context),
@@ -1356,7 +1515,19 @@ MaterialPageRoute<void> _settingsRoute(WidgetBuilder builder) =>
                 color: ink, fontSize: 19, fontWeight: FontWeight.bold),
           ),
         ),
-        child: builder(context),
+        child: GestureDetector(
+          onHorizontalDragStart: (_) => travel = 0,
+          onHorizontalDragUpdate: (event) => travel += event.delta.dx,
+          onHorizontalDragEnd: (_) {
+            final threshold =
+                (MediaQuery.sizeOf(context).width * .25).clamp(64.0, 120.0);
+            if (travel <= -threshold &&
+                ModalRoute.of(context)?.isCurrent == true) {
+              Navigator.maybePop(context);
+            }
+          },
+          child: builder(context),
+        ),
       );
     });
 
@@ -1389,7 +1560,8 @@ Widget _settingsList(
       darkTheme: theme);
 }
 
-void showLanguageSettings(OverlayDialogManager dialogManager) async {
+void showLanguageSettings(
+    OverlayDialogManager dialogManager, VoidCallback onChanged) async {
   try {
     final langs = json.decode(await bind.mainGetLangs()) as List<dynamic>;
     var lang = bind.mainGetLocalOption(key: kCommConfKeyLang);
@@ -1401,6 +1573,7 @@ void showLanguageSettings(OverlayDialogManager dialogManager) async {
           });
           await bind.mainSetLocalOption(key: kCommConfKeyLang, value: v);
           HomePage.homeKey.currentState?.refreshPages();
+          onChanged();
           Future.delayed(Duration(milliseconds: 200), close);
         }
       }

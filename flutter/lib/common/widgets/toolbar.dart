@@ -581,8 +581,14 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   // reset canvas
   if (isDefaultConn && isMobile) {
     v.add(TTextMenu(
-        child: Text(translate('Reset canvas')),
-        onPressed: () => ffi.cursorModel.reset(),
+        child: Text(isIOS
+            ? (Localizations.localeOf(context).languageCode == 'zh'
+                ? '恢复适应窗口'
+                : 'Reset to fit')
+            : translate('Reset canvas')),
+        onPressed: isIOS
+            ? () => ffi.canvasModel.fitMobileWindow()
+            : () => ffi.cursorModel.reset(),
         actionId: kShortcutActionResetCanvas));
   }
 
@@ -839,6 +845,12 @@ Future<List<TRadioMenu<String>>> toolbarViewStyle(
       await bind.sessionGetViewStyle(sessionId: ffi.sessionId) ?? '';
   void onChanged(String? value) async {
     if (value == null) return;
+    // Re-selecting adaptive (including via the physical shortcut) must
+    // discard a pinch zoom even if the stored style is already adaptive.
+    if (isIOS && value == kRemoteViewStyleAdaptive) {
+      await ffi.canvasModel.fitMobileWindow();
+      return;
+    }
     bind
         .sessionSetViewStyle(sessionId: ffi.sessionId, value: value)
         .then((_) => ffi.canvasModel.updateViewStyle());
