@@ -2,6 +2,10 @@ name: iPhone P0 unsigned IPA
 on:
   workflow_dispatch:
     inputs:
+      intel_runner:
+        description: 'Use standard Intel Mac when Apple Silicon runners are busy'
+        type: boolean
+        default: false
       bridge_run:
         description: 'Optional earlier run with the same Rust bridge API'
         type: string
@@ -25,8 +29,8 @@ jobs:
   ios:
     needs: bridge
     if: ${{ !cancelled() && (needs.bridge.result == 'success' || inputs.bridge_run != '') }}
-    runs-on: macos-15
-    timeout-minutes: 45
+    runs-on: ${{ inputs.intel_runner && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 75
     steps:
       - name: Install dependencies
         run: |
