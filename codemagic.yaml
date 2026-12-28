@@ -10,6 +10,13 @@ workflows:
       vars:
         VCPKG_COMMIT: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
         RUSTUP_TOOLCHAIN: "1.75.0"
+    # Keep the personal cache small. Never restore target/, Pods or a previous IPA.
+    cache:
+      cache_paths:
+        - ~/.cargo/registry/cache
+        - ~/.cargo/git/db
+        - ~/.rustdesk-bridge-tools
+        - ~/.rustdesk-vcpkg-archives
     scripts:
       - name: Prepare the iOS toolchain
         script: |
@@ -32,6 +39,8 @@ workflows:
           export PATH="$HOME/.cargo/bin:$PATH"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1
           cargo fetch --locked || cargo fetch --locked || cargo fetch --locked
+          export CARGO_INSTALL_ROOT="$HOME/.rustdesk-bridge-tools"
+          export PATH="$CARGO_INSTALL_ROOT/bin:$PATH"
           cargo install cargo-expand --version 1.0.95 --locked
           cargo install flutter_rust_bridge_codegen --version 1.80.1 --features uuid --locked
           git clone --depth 1 --branch 3.22.3 https://github.com/flutter/flutter.git "$TMPDIR/bridge-sdk"
@@ -58,6 +67,8 @@ workflows:
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
           export VCPKG_ROOT="$HOME/vcpkg-rustdesk"
+          export VCPKG_DEFAULT_BINARY_CACHE="$HOME/.rustdesk-vcpkg-archives"
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
           git init -q "$VCPKG_ROOT"
           git -C "$VCPKG_ROOT" fetch --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_COMMIT"
           git -C "$VCPKG_ROOT" checkout --detach FETCH_HEAD
