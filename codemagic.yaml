@@ -22,7 +22,8 @@ workflows:
             export PATH="$(brew --prefix rustup)/bin:$HOME/.cargo/bin:$PATH"
           fi
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --target aarch64-apple-ios
-          sdk="$(cd "$(dirname "$(command -v flutter)")/.." && pwd -P)"
+          sdk="$(flutter doctor -v | sed -n 's/.*Flutter version .* at \(.*\)$/\1/p')"
+          test -f "$sdk/packages/flutter/lib/src/material/dropdown_menu.dart"
           echo "FLUTTER_ROOT=$sdk" >> "$CM_ENV"
           git -C "$sdk" apply "$CM_BUILD_DIR/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
       - name: Generate Rust and Dart bindings with the bridge workflow SDK
