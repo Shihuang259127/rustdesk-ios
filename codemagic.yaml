@@ -1,0 +1,81 @@
+# Personal account, manual builds only. The IPA is unsigned.
+workflows:
+  rustdesk-ios:
+    name: RustDesk iOS unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 75
+    environment:
+      xcode: "16.4"
+      flutter: "3.24.5"
+      vars:
+        VCPKG_COMMIT: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+        RUSTUP_TOOLCHAIN: "1.75.0"
+    scripts:
+      - name: Prepare the iOS toolchain
+        script: |
+          set -euo pipefail
+          git submodule update --init --recursive
+          brew install nasm yasm
+          if ! command -v rustup >/dev/null; then
+            brew install rustup
+            echo "PATH=$(brew --prefix rustup)/bin:$HOME/.cargo/bin:$PATH" >> "$CM_ENV"
+            export PATH="$(brew --prefix rustup)/bin:$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --target aarch64-apple-ios
+          sdk="$(cd "$(dirname "$(command -v flutter)")/.." && pwd -P)"
+          echo "FLUTTER_ROOT=$sdk" >> "$CM_ENV"
+          git -C "$sdk" apply "$CM_BUILD_DIR/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+      - name: Generate Rust and Dart bindings with the bridge workflow SDK
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo install cargo-expand --version 1.0.95 --locked
+          cargo install flutter_rust_bridge_codegen --version 1.80.1 --features uuid --locked
+          git clone --depth 1 --branch 3.22.3 https://github.com/flutter/flutter.git "$TMPDIR/bridge-sdk"
+          export PATH="$TMPDIR/bridge-sdk/bin:$PATH"
+          export FLUTTER_ROOT="$TMPDIR/bridge-sdk"
+          sed -i '' 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+          git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          (cd flutter && flutter pub get --enforce-lockfile)
+          flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
+          cp flutter/macos/Runner/bridge_generated.h flutter/ios/Runner/
+          git restore -- flutter/pubspec.yaml flutter/pubspec.lock
+      - name: Check Swift and speech integration
+        script: |
+          set -euo pipefail
+          flutter precache --ios
+          (cd flutter && flutter pub get --enforce-lockfile)
+          sherpa="${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/sherpa_onnx_ios-2.0.4/ios/sherpa_onnx_ios/SherpaOnnxC.xcframework/ios-arm64"
+          engine="$FLUTTER_ROOT/bin/cache/artifacts/engine/ios-release/Flutter.xcframework/ios-arm64"
+          sed '/GeneratedPluginRegistrant.h/d' flutter/ios/Runner/Runner-Bridging-Header.h > "$TMPDIR/Preview.h"
+          xcrun --sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios15.0 \
+            -F "$engine" -F "$sherpa" -I flutter/ios/Runner -import-objc-header "$TMPDIR/Preview.h" flutter/ios/Runner/MobileSession.swift flutter/ios/Runner/QwenSpeech.swift
+      - name: Build native dependencies and iOS core
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export VCPKG_ROOT="$HOME/vcpkg-rustdesk"
+          git init -q "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" fetch --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_COMMIT"
+          git -C "$VCPKG_ROOT" checkout --detach FETCH_HEAD
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+          "$VCPKG_ROOT/vcpkg" install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"
+          cargo build --locked --features flutter,hwcodec --release --target aarch64-apple-ios --lib
+      - name: Test and package for local signing
+        working_directory: flutter
+        script: |
+          set -euo pipefail
+          sed -i '' 's/com.carriez.flutterHbb/com.shihuang259127.rustdeskp0/g' ios/Runner.xcodeproj/project.pbxproj
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName RustDesk P0" ios/Runner/Info.plist
+          flutter pub get --enforce-lockfile
+          flutter test --no-pub test/session_actions_test.dart
+          flutter build ios --release --no-codesign --no-pub
+          mkdir Payload
+          ditto build/ios/iphoneos/Runner.app Payload/Runner.app
+          test -x Payload/Runner.app/Runner
+          test "$(plutil -extract CFBundleIdentifier raw Payload/Runner.app/Info.plist)" = com.shihuang259127.rustdeskp0
+          ditto -c -k --keepParent --norsrc Payload RustDesk-P0-unsigned.ipa
+          unzip -tq RustDesk-P0-unsigned.ipa
+          shasum -a 256 RustDesk-P0-unsigned.ipa
+    artifacts:
+      - flutter/RustDesk-P0-unsigned.ipa
