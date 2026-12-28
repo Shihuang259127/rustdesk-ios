@@ -28,7 +28,7 @@ final class QwenSpeech {
     let root = directory.path
     let strings = ["greedy_search", "cpu", root + "/conv_frontend.onnx",
                    root + "/encoder.int8.onnx", root + "/decoder.int8.onnx",
-                   root + "/tokenizer", "RustDesk,Codex,GitHub,Windows"].map { strdup($0) }
+                   root + "/tokenizer", "RustDesk,Codex,GitHub,Windows"].map { path in path.withCString { ptr in strdup(ptr) } }
     defer { strings.forEach { free($0) } }
     guard strings.allSatisfy({ $0 != nil }) else { return nil }
     cfg.decoding_method = UnsafePointer(strings[0]!)
