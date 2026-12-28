@@ -72,15 +72,37 @@ class IosShortcut {
       chord.split(' + ').map((key) => shortcutLabel(key, platform)).join(' + ');
 
   bool get custom => group == 3;
+
+  void execute({
+    required ValueChanged<String> onKey,
+    required ValueChanged<String> onPrompt,
+    required ValueChanged<String> onChord,
+    required VoidCallback? onSecureAttention,
+  }) {
+    if (id == 'sas') {
+      onSecureAttention?.call();
+    } else if (group == 1) {
+      onKey(Chord.parse(chord)!.key);
+    } else if (group == 0 && !id.startsWith('term-')) {
+      onPrompt('VK_${chord.split(' + ').last}');
+    } else {
+      onChord(chord);
+    }
+  }
 }
 
 // Keep the iOS keyboard independent of the floating button's three bindings.
 // Only identifiers, names and validated key combinations are persisted.
 class IosShortcuts {
   static const option = 'ios-keyboard-shortcuts';
+  static const defaultDock = ['@keyboard', 'Enter', '@voice', 'Tab', '@more'];
+  static const maxDock = 6;
+  final _dock = <String, List<String>>{};
   static const maxPins = 8;
   static const maxCustom = 16;
   static const _defaults = ['Esc', 'Tab', 'copy', 'paste', 'F1', 'F2'];
+  final _layouts = <String, Map<String, Map<String, Offset>>>{};
+  final _desktop = <String, Set<String>>{};
   final _pins = <String, List<String>>{};
   final _mine = <String, List<IosShortcut>>{};
 
@@ -107,10 +129,33 @@ class IosShortcuts {
       for (final entry in data.entries) {
         final platform = entry.key;
         if (platform is! String || entry.value is! Map) continue;
+        final dock = entry.value['dock'];
+        if (dock is List) setDock(platform, dock.whereType<String>());
         final pins = entry.value['pins'];
         if (pins is List) {
           _pins[platform] =
               pins.whereType<String>().toSet().take(maxPins).toList();
+        }
+        final desktop = entry.value['desktop'];
+        if (desktop is List) {
+          _desktop[platform] = desktop.whereType<String>().toSet();
+        }
+        for (final orientation in Orientation.values) {
+          final saved = entry.value[orientation.name];
+          if (saved is! Map) continue;
+          final positions = <String, Offset>{};
+          for (final e in saved.entries) {
+            final pair = e.value;
+            if (e.key is! String ||
+                pair is! List ||
+                pair.length != 2 ||
+                (pair[0] != 0 && pair[0] != 1) ||
+                pair[1] is! num ||
+                pair[1] < 0 ||
+                pair[1] > 1) continue;
+            positions[e.key] = Offset(pair[0].toDouble(), pair[1].toDouble());
+          }
+          setLayout(platform, orientation, positions);
         }
         final custom = entry.value['mine'];
         if (custom is! List) continue;
@@ -135,9 +180,24 @@ class IosShortcuts {
   }
 
   String encode() => jsonEncode({
-        for (final platform in {..._mine.keys, ..._pins.keys})
+        for (final platform in {
+          ..._mine.keys,
+          ..._pins.keys,
+          ..._desktop.keys,
+          ..._dock.keys,
+          ..._layouts.keys
+        })
           platform: {
+            if (_dock.containsKey(platform)) 'dock': _dock[platform],
             'pins': pins(platform),
+            if (desktop(platform).isNotEmpty)
+              'desktop': desktop(platform).toList(),
+            if (_layouts[platform] case final layouts?)
+              for (final layout in layouts.entries)
+                layout.key: {
+                  for (final e in layout.value.entries)
+                    e.key: [e.value.dx, e.value.dy]
+                },
             'mine': [
               for (final item in _mine[platform] ?? const <IosShortcut>[])
                 {'id': item.id, 'name': item.name, 'chord': item.chord}
@@ -145,8 +205,41 @@ class IosShortcuts {
           }
       });
 
+  List<String> dock(String platform) =>
+      List.unmodifiable(_dock[platform] ?? defaultDock);
+
+  void setDock(String platform, Iterable<String> ids) {
+    final slots = ids.toSet().take(maxDock).toList();
+    if (!slots.contains('@more')) {
+      if (slots.length == maxDock) slots.removeLast();
+      slots.add('@more');
+    }
+    _dock[platform] = slots;
+  }
+
+  Map<String, Offset> layout(String platform, Orientation orientation) =>
+      _layouts[platform]?[orientation.name] ?? const {};
+
+  void setLayout(
+      String platform, Orientation orientation, Map<String, Offset> positions) {
+    (_layouts[platform] ??= {})[orientation.name] = Map.of(positions);
+  }
+
+  void resetLayout(String platform) => _layouts.remove(platform);
+
   List<String> pins(String platform) =>
       List.unmodifiable(_pins[platform] ?? _defaults);
+
+  Set<String> desktop(String platform) =>
+      Set.unmodifiable(_desktop[platform] ?? const <String>{});
+
+  void showOnDesktop(String platform, String id, bool show) {
+    if (show) {
+      (_desktop[platform] ??= {}).add(id);
+    } else {
+      _desktop[platform]?.remove(id);
+    }
+  }
 
   void setPins(String platform, Iterable<String> ids) {
     _pins[platform] = ids.toSet().take(maxPins).toList();
@@ -158,6 +251,9 @@ class IosShortcuts {
       chord.modifiers.containsAll(['ctrl', 'alt']);
 
   void remove(String platform, String id) {
+    _dock[platform]?.remove(id);
+    showOnDesktop(platform, id, false);
+    _layouts[platform]?.forEach((_, positions) => positions.remove(id));
     _mine[platform]?.removeWhere((item) => item.id == id);
     setPins(platform, pins(platform).where((value) => value != id));
   }
@@ -169,6 +265,7 @@ class IosShortcuts {
       required String name,
       required String chord,
       required bool pin,
+      bool? showDesktop,
       required bool zh}) {
     final parsed = Chord.parse(chord);
     if (name.trim().isEmpty ||
@@ -210,6 +307,7 @@ class IosShortcuts {
       selected.remove(item.id);
     }
     setPins(platform, selected);
+    if (showDesktop != null) showOnDesktop(platform, item.id, showDesktop);
     return null;
   }
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 
 /// The hidden iOS editor holds only the text typed since the last focus change.
@@ -10,6 +12,8 @@ class IosRemoteTextController extends TextEditingController {
       text: _marker, selection: TextSelection.collapsed(offset: 1));
   final void Function(int backspaces, String insertion) onEdit;
   String _sent = '';
+  String _beforeClear = '';
+  Timer? _replacementTimer;
   bool _wasComposing = false;
   bool _hadMarker = true;
 
@@ -18,10 +22,23 @@ class IosRemoteTextController extends TextEditingController {
   }
 
   void reset() {
+    _forgetReplacement();
     _sent = '';
     _wasComposing = false;
     _hadMarker = true;
     value = _initial;
+  }
+
+  void _forgetReplacement() {
+    _replacementTimer?.cancel();
+    _replacementTimer = null;
+    _beforeClear = '';
+  }
+
+  @override
+  void dispose() {
+    _forgetReplacement();
+    super.dispose();
   }
 
   void _sync() {
@@ -43,9 +60,21 @@ class IosRemoteTextController extends TextEditingController {
       // That must never erase the previously committed text on the computer.
       final backspace = !wasComposing &&
           (_sent.isEmpty || (!hadMarker && _sent.characters.length == 1));
+      final previous = _sent;
       reset();
+      // Some keyboards clear even the sentinel before restoring the entire
+      // dictation buffer. Only reuse an intact prefix during that short gap.
+      if (!backspace && previous.isNotEmpty) {
+        _beforeClear = previous;
+        _replacementTimer =
+            Timer(const Duration(milliseconds: 250), _forgetReplacement);
+      }
       if (backspace) onEdit(1, '');
       return;
+    }
+    if (_beforeClear.isNotEmpty && current.isNotEmpty) {
+      if (current.startsWith(_beforeClear)) _sent = _beforeClear;
+      _forgetReplacement();
     }
     if (_sent == current) return;
     if (current.startsWith(_sent)) {

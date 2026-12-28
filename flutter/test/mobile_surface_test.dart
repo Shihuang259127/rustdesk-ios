@@ -2,9 +2,136 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/mobile/widgets/mobile_surface.dart';
+import 'package:flutter_hbb/mobile/widgets/ios_shortcuts.dart';
 import 'package:flutter_hbb/mobile/widgets/session_actions.dart';
 
 void main() {
+  testWidgets('desktop uses saved position and ignores long drags', (t) async {
+    var taps = 0;
+    await t.pumpWidget(MaterialApp(
+        home: CanvasQuickButtons(
+            label: 'Lock',
+            locked: false,
+            onLock: () => taps++,
+            positions: const {'@lock': Offset(1, .2)})));
+    final lock = find.bySemanticsLabel('Lock');
+    final before = t.getCenter(lock);
+    expect(before.dx, greaterThan(400));
+    final gesture = await t.startGesture(before);
+    await t.pump(const Duration(milliseconds: 600));
+    await gesture.moveBy(const Offset(-500, 120));
+    await gesture.up();
+    await t.pumpAndSettle();
+    expect(t.getCenter(lock), before);
+    expect(taps, 0);
+    await t.tap(lock);
+    expect(taps, 1);
+  });
+
+  testWidgets('hold to sort, snap and restore buttons without sending a tap',
+      (t) async {
+    var book = IosShortcuts()..showOnDesktop('Windows', 'copy', true);
+    var taps = 0;
+    var orientation = Orientation.landscape;
+    late StateSetter refresh;
+    await t.pumpWidget(MaterialApp(
+        home: Center(
+            child: SizedBox(
+                width: 500,
+                height: 300,
+                child: StatefulBuilder(builder: (_, update) {
+                  refresh = update;
+                  return CanvasQuickButtons(
+                      label: 'Lock',
+                      locked: true,
+                      onLock: () => taps++,
+                      onFit: () => taps++,
+                      positions: book.layout('Windows', orientation),
+                      onMove: (value) => update(
+                          () => book.setLayout('Windows', orientation, value)),
+                      shortcuts: [
+                        (
+                          id: 'copy',
+                          name: 'C',
+                          hint: 'Copy',
+                          onTap: () => taps++
+                        )
+                      ]);
+                })))));
+    final lock = find.bySemanticsLabel('Lock');
+    final fit = find.bySemanticsLabel('Fit window');
+    final copy = find.bySemanticsLabel('Copy');
+    final original = t.getCenter(lock);
+    Future<void> move(Finder finder, Offset target) async {
+      final press = await t.startGesture(t.getCenter(finder));
+      await t.pump(const Duration(milliseconds: 600));
+      await press.moveTo(target);
+      await t.pump();
+      await press.up();
+      await t.pumpAndSettle();
+    }
+
+    await move(copy, original);
+    expect(t.getCenter(copy).dy, lessThan(t.getCenter(lock).dy));
+    expect(t.getRect(copy).overlaps(t.getRect(lock)), isFalse);
+    await move(lock, original + const Offset(410, -80));
+    final right = t.getCenter(lock);
+    expect(right.dx - original.dx, 440);
+    expect(right.dy, lessThan(original.dy));
+    await move(fit, right);
+    expect(t.getCenter(fit).dx, right.dx);
+    expect(t.getRect(fit).overlaps(t.getRect(lock)), isFalse);
+    expect(taps, 0);
+    final saved = t.getCenter(lock);
+    refresh(() {
+      book = IosShortcuts(book.encode());
+      orientation = Orientation.portrait;
+    });
+    await t.pump();
+    expect(t.getCenter(lock), original);
+    expect(book.layout('Mac OS', Orientation.landscape), isEmpty);
+    refresh(() => orientation = Orientation.landscape);
+    await t.pump();
+    expect(t.getCenter(lock), saved);
+    await t.tap(lock);
+    expect(taps, 1);
+    refresh(() => book.resetLayout('Windows'));
+    await t.pump();
+    expect(t.getCenter(lock), original);
+    expect(book.desktop('Windows'), {'copy'});
+  });
+
+  testWidgets('left desktop shortcuts scroll in a short locked canvas',
+      (t) async {
+    final pressed = <int>[];
+    await t.pumpWidget(MaterialApp(
+        home: Center(
+            child: SizedBox(
+                height: 144,
+                width: 320,
+                child: CanvasQuickButtons(
+                    label: 'Lock',
+                    locked: true,
+                    onLock: () {},
+                    onFit: () {},
+                    shortcuts: [
+                      for (var i = 0; i < 5; i++)
+                        (
+                          id: 'F$i',
+                          name: 'F$i',
+                          hint: 'Key $i',
+                          onTap: () => pressed.add(i)
+                        )
+                    ])))));
+    expect(t.getCenter(find.text('F0')).dx,
+        t.getCenter(find.bySemanticsLabel('Lock')).dx);
+    await t.tap(find.text('F0'));
+    await t.drag(find.text('F0'), const Offset(0, -230));
+    await t.pumpAndSettle();
+    await t.tap(find.text('F4'));
+    expect(pressed, [0, 4]);
+  });
+
   testWidgets('Dock tint is independent of icons, orientation and collapse',
       (tester) async {
     for (final vertical in [false, true]) {
@@ -256,6 +383,10 @@ void main() {
     expect(find.text('Item 11').hitTestable(), findsOneWidget);
     await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
     expect(backed, isTrue);
+    expect(closed, isFalse);
+    await tester.drag(find.text('Session'), const Offset(0, 80));
+    expect(closed, isTrue);
+    closed = false;
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     expect(closed, isTrue);
   });

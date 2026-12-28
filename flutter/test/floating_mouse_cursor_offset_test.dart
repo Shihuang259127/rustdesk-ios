@@ -2,6 +2,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter_hbb/mobile/pages/remote_page.dart' as remote;
 import 'package:flutter_hbb/common.dart' show isMobile;
 import 'package:flutter_hbb/common/widgets/remote_input.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
@@ -13,6 +15,12 @@ import 'package:provider/provider.dart';
 class _FfiModel extends Fake implements FfiModel {
   @override
   bool get touchMode => false;
+
+  @override
+  bool get viewOnly => false;
+
+  @override
+  bool get keyboard => true;
 
   @override
   late VirtualMouseMode virtualMouseMode = VirtualMouseMode(this);
@@ -29,7 +37,13 @@ class _Canvas extends Fake implements CanvasModel {
   bool get locked => false;
 
   @override
-  double get scale => 1.0;
+  double scale = 1;
+
+  @override
+  double get x => 10;
+
+  @override
+  double get y => 5;
 
   @override
   double getAdjustY() => 0;
@@ -85,7 +99,13 @@ class _Cursor extends Fake implements CursorModel {
   double get hoty => 0;
 
   @override
-  ui.Image? get image => null;
+  ui.Image? image;
+
+  @override
+  double x = 60;
+
+  @override
+  double get y => 40;
 }
 
 class _Ffi extends Fake implements FFI {
@@ -108,6 +128,64 @@ void main() {
   // The cursor model is a ChangeNotifier in production, but a fake here, so the
   // provider check that asks for ChangeNotifierProvider would reject it.
   Provider.debugCheckInvalidValueType = null;
+
+  testWidgets('iOS keeps the stationary cursor across desktop frame updates',
+      (tester) async {
+    final wasMobile = isMobile;
+    addTearDown(() => isMobile = wasMobile);
+    isMobile = true;
+    final model = _Cursor();
+    final canvas = _Canvas();
+    final peer = _FfiModel();
+    final arrow =
+        (await tester.runAsync(() => createTestImage(width: 24, height: 24)))!;
+    final beam =
+        (await tester.runAsync(() => createTestImage(width: 16, height: 20)))!;
+    addTearDown(arrow.dispose);
+    addTearDown(beam.dispose);
+    model.image = arrow;
+    var taps = 0;
+    Future<void> frame(Color color) => tester.pumpWidget(MultiProvider(
+          providers: [
+            Provider<FfiModel>.value(value: peer),
+            Provider<CanvasModel>.value(value: canvas),
+            Provider<CursorModel>.value(value: model),
+          ],
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: Stack(children: [
+              Positioned.fill(
+                  child: GestureDetector(
+                onTap: () => taps++,
+                child: ColoredBox(color: color),
+              )),
+              remote.CursorPaint('peer'),
+            ]),
+          ),
+        ));
+    await frame(Colors.white);
+    final cursor = find.byType(RawImage);
+    expect(tester.getTopLeft(cursor), const Offset(70, 45));
+    expect(tester.getSize(cursor), const Size.square(24));
+    final boundary = tester.renderObject<RenderRepaintBoundary>(find.descendant(
+        of: find.byType(remote.CursorPaint),
+        matching: find.byType(RepaintBoundary)));
+    boundary.debugResetMetrics();
+    for (var i = 0; i < 12; i++) {
+      await frame(i.isEven ? Colors.black : Colors.white);
+    }
+    expect(boundary.debugSymmetricPaintCount, 0);
+    expect(boundary.debugAsymmetricPaintCount, greaterThan(0));
+    await tester.tapAt(tester.getCenter(cursor));
+    expect(taps, 1);
+    model.x = 80;
+    canvas.scale = 2;
+    model.image = beam;
+    await frame(Colors.black);
+    expect(tester.getTopLeft(cursor), const Offset(170, 84));
+    expect(tester.getSize(cursor), const Size(32, 40));
+    expect(tester.widget<RawImage>(cursor).image, same(beam));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('cancelling a double-tap hold releases left', (tester) async {
     final wasMobile = isMobile;
@@ -156,8 +234,8 @@ void main() {
     expect(handle, findsOneWidget);
     final handleTopLeft = tester.getTopLeft(handle);
 
-    final gesture = await tester.startGesture(
-        tester.getCenter(find.byIcon(Icons.drag_indicator)));
+    final gesture = await tester
+        .startGesture(tester.getCenter(find.byIcon(Icons.drag_indicator)));
     await tester.pump();
     await gesture.moveBy(const Offset(0, -20));
     await tester.pump();

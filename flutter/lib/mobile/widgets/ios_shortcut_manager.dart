@@ -2,7 +2,8 @@ import 'package:flutter/cupertino.dart' show CupertinoSwitch;
 import 'package:flutter/material.dart';
 
 import '../../consts.dart';
-import 'ios_design.dart';
+import 'mobile_surface.dart';
+import 'ios_voice_panel.dart';
 import 'ios_shortcuts.dart';
 
 class IosShortcutManager extends StatefulWidget {
@@ -116,6 +117,7 @@ class _ManagerState extends State<IosShortcutManager> {
     final zh = _chinese(context);
     final items = book.items(context, platform, sas: widget.sas);
     final byId = {for (final i in items) i.id: i};
+    final desktop = book.desktop(platform);
     final pins = book.pins(platform).where(byId.containsKey).toList();
     void updatePins() => setState(() => book.setPins(platform, pins));
     Widget row(IosShortcut item, {int? position}) {
@@ -148,6 +150,17 @@ class _ManagerState extends State<IosShortcutManager> {
                       style:
                           TextStyle(fontSize: 12, color: iosSecondary(context)))
                 ])),
+            icon(
+              desktop.contains(item.id)
+                  ? Icons.desktop_windows
+                  : Icons.desktop_windows_outlined,
+              desktop.contains(item.id)
+                  ? (zh ? '从桌面移除' : 'Hide on desktop')
+                  : (zh ? '显示到桌面' : 'Show on desktop'),
+              () => setState(() => book.showOnDesktop(
+                  platform, item.id, !desktop.contains(item.id))),
+              tint: desktop.contains(item.id) ? color : iosSecondary(context),
+            ),
             if (position != null) ...[
               icon(
                   Icons.arrow_upward_rounded,
@@ -223,7 +236,9 @@ class _ManagerState extends State<IosShortcutManager> {
                     ],
                     title: zh ? '键盘上方常用栏' : 'Keyboard toolbar'),
                 _group(context, [for (final item in items) row(item)],
-                    title: zh ? '添加到常用栏' : 'Add to toolbar')
+                    title: zh
+                        ? '全部快捷键 · 点屏幕图标显示到桌面'
+                        : 'All shortcuts · Tap monitor to show on desktop')
               ]))
         ])));
   }
@@ -249,6 +264,8 @@ class _EditorState extends State<_Editor> {
   late bool pin = widget.item == null
       ? widget.book.pins(platform).length < IosShortcuts.maxPins
       : widget.book.pins(platform).contains(widget.item!.id);
+  late bool showDesktop =
+      widget.book.desktop(platform).contains(widget.item?.id);
   String? error;
   List<String> get combination =>
       [...modifierNames.where(mods.contains), keyName];
@@ -261,6 +278,7 @@ class _EditorState extends State<_Editor> {
         name: name,
         chord: combination.join(' + '),
         pin: pin,
+        showDesktop: showDesktop,
         zh: _chinese(context));
     if (message != null) {
       setState(() => error = message);
@@ -402,9 +420,334 @@ class _EditorState extends State<_Editor> {
                         CupertinoSwitch(
                             value: pin,
                             onChanged: (v) => setState(() => pin = v)),
+                      ])),
+                  SizedBox(
+                      height: 58,
+                      child: Row(children: [
+                        Expanded(
+                            child: Text(zh ? '显示到桌面' : 'Show on desktop',
+                                style: text)),
+                        CupertinoSwitch(
+                            value: showDesktop,
+                            onChanged: (v) => setState(() => showDesktop = v)),
                       ]))
                 ])
               ]))
         ]));
+  }
+}
+
+class CanvasLayoutSettings extends StatefulWidget {
+  const CanvasLayoutSettings(
+      {super.key,
+      required this.book,
+      required this.platform,
+      required this.sas,
+      required this.showLock,
+      required this.showFit});
+  final IosShortcuts book;
+  final String platform;
+  final bool sas, showLock, showFit;
+
+  @override
+  State<CanvasLayoutSettings> createState() => _CanvasLayoutSettingsState();
+}
+
+class _CanvasLayoutSettingsState extends State<CanvasLayoutSettings> {
+  Orientation? _selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = _chinese(context);
+    final orientation = _selected ?? MediaQuery.orientationOf(context);
+    final book = widget.book;
+    final platform = widget.platform;
+    final items = {
+      for (final item in book.items(context, platform, sas: widget.sas))
+        item.id: item
+    };
+    // The preview never receives a remote input callback.
+    void previewOnly() {}
+    final shortcuts = [
+      for (final id in book.desktop(platform))
+        if (items[id] case final item?)
+          (
+            id: id,
+            name: item.name,
+            hint: item.hint(platform),
+            onTap: previewOnly
+          )
+    ];
+    final empty = !widget.showLock && !widget.showFit && shortcuts.isEmpty;
+    return Scaffold(
+      backgroundColor: iosPaper(context),
+      body: SafeArea(
+          child: Column(children: [
+        _header(
+            context,
+            zh ? '悬浮按钮布局' : 'Button layout',
+            zh ? '完成' : 'Done',
+            zh ? '恢复默认' : 'Reset',
+            () => setState(() => book.resetLayout(platform))),
+        Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: SessionSegments(
+                labels: zh ? ['竖屏', '横屏'] : ['Portrait', 'Landscape'],
+                selected: orientation == Orientation.portrait ? 0 : 1,
+                onChange: (index) => setState(() => _selected = index == 0
+                    ? Orientation.portrait
+                    : Orientation.landscape))),
+        Expanded(
+            child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(vertical: 10, horizontal: 18),
+                child: Center(
+                    child: AspectRatio(
+                        aspectRatio:
+                            orientation == Orientation.portrait ? .64 : 1.85,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                              color: iosField(context),
+                              border: Border.all(color: iosSeparator(context)),
+                              borderRadius: BorderRadius.circular(22),
+                              gradient: const LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    Color(0xff456184),
+                                    Color(0xff19283b)
+                                  ])),
+                          child: empty
+                              ? Center(
+                                  child: Padding(
+                                      padding: const EdgeInsets.all(16),
+                                      child: Text(
+                                          zh
+                                              ? '请先开启悬浮按钮或选择显示到桌面的快捷键'
+                                              : 'Enable a floating button or show a shortcut on the desktop first.',
+                                          textAlign: TextAlign.center,
+                                          style: const TextStyle(
+                                              color: Colors.white))))
+                              : CanvasQuickButtons(
+                                  key: ValueKey(orientation),
+                                  label: zh ? '锁定画面' : 'Lock canvas',
+                                  locked: false,
+                                  onLock: widget.showLock ? previewOnly : null,
+                                  onFit: widget.showFit ? previewOnly : null,
+                                  shortcuts: shortcuts,
+                                  positions: book.layout(platform, orientation),
+                                  onMove: (positions) => setState(() =>
+                                      book.setLayout(
+                                          platform, orientation, positions))),
+                        ))))),
+        Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+            child: Text(
+                zh
+                    ? '长按拖动调整位置和顺序，松手贴边。恢复默认会重置横竖屏布局。'
+                    : 'Hold and drag to reorder or switch sides. Reset restores both layouts.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: iosSecondary(context)))),
+      ])),
+    );
+  }
+}
+
+typedef DockItem = ({IconData? icon, String name, IosShortcut? shortcut});
+
+Map<String, DockItem> dockItems(
+    BuildContext context, IosShortcuts book, String platform,
+    {required bool keyboard, required bool canSend, required bool sas}) {
+  final zh = _chinese(context);
+  return {
+    if (keyboard)
+      '@keyboard': (
+        icon: Icons.keyboard_outlined,
+        name: zh ? '键盘' : 'Keyboard',
+        shortcut: null
+      ),
+    if (canSend) ...{
+      '@voice': (
+        icon: Icons.mic_none_rounded,
+        name: zh ? '语音输入' : 'Voice input',
+        shortcut: null
+      ),
+      for (final item in book.items(context, platform, sas: sas))
+        item.id: (
+          icon: switch (item.id) {
+            'Enter' => Icons.keyboard_return_rounded,
+            'Tab' => Icons.keyboard_tab_rounded,
+            'copy' => Icons.copy_rounded,
+            'paste' => Icons.paste_rounded,
+            'undo' => Icons.undo_rounded,
+            'cut' => Icons.cut_rounded,
+            _ => null,
+          },
+          name: item.name,
+          shortcut: item
+        ),
+    },
+    '@more': (
+      icon: Icons.more_horiz_rounded,
+      name: zh ? '更多' : 'More',
+      shortcut: null
+    ),
+  };
+}
+
+class DockLayoutSettings extends StatefulWidget {
+  const DockLayoutSettings({super.key, required this.book, this.platform});
+  final IosShortcuts book;
+  final String? platform;
+  @override
+  State<DockLayoutSettings> createState() => _DockLayoutSettingsState();
+}
+
+class _DockLayoutSettingsState extends State<DockLayoutSettings> {
+  late String platform = widget.platform ?? shortcutPlatforms.first;
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = _chinese(context);
+    final book = widget.book;
+    final items = dockItems(context, book, platform,
+        keyboard: true, canSend: true, sas: true);
+    final slots = book.dock(platform).where(items.containsKey).toList();
+    void save() => setState(() => book.setDock(platform, slots));
+    void noop() {}
+    final available = items.keys.where((id) => !slots.contains(id)).toList();
+    available.sort((a, b) => (items[b]!.shortcut?.custom == true ? 1 : 0)
+        .compareTo(items[a]!.shortcut?.custom == true ? 1 : 0));
+    Widget row(String id, {required bool selected}) {
+      final item = items[id]!;
+      final hint = item.shortcut?.hint(platform);
+      return Material(
+          key: ValueKey(id),
+          color: iosCard(context),
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+            leading: id == '@more'
+                ? const SizedBox(
+                    width: 48,
+                    child: Icon(Icons.lock_outline_rounded, size: 19))
+                : IconButton(
+                    tooltip:
+                        selected ? (zh ? '移除' : 'Remove') : (zh ? '添加' : 'Add'),
+                    icon: Icon(
+                        selected ? Icons.remove_circle : Icons.add_circle,
+                        color: selected ? Colors.red : Colors.green),
+                    onPressed: !selected && slots.length >= IosShortcuts.maxDock
+                        ? null
+                        : () {
+                            if (selected) {
+                              slots.remove(id);
+                            } else {
+                              slots.insert(slots.indexOf('@more'), id);
+                            }
+                            save();
+                          }),
+            title:
+                Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: hint != null && hint != item.name
+                ? Text(hint, maxLines: 1, overflow: TextOverflow.ellipsis)
+                : null,
+            trailing: selected
+                ? ReorderableDragStartListener(
+                    index: slots.indexOf(id),
+                    child: const SizedBox.square(
+                        dimension: 44,
+                        child: Icon(Icons.drag_handle_rounded,
+                            color: Colors.grey)))
+                : Icon(item.icon ?? Icons.keyboard_alt_outlined,
+                    color: iosSecondary(context)),
+          ));
+    }
+
+    return Scaffold(
+        backgroundColor: iosPaper(context),
+        body: SafeArea(
+            child: Column(children: [
+          _header(
+              context,
+              zh ? 'Dock 布局' : 'Dock layout',
+              zh ? '完成' : 'Done',
+              zh ? '恢复默认' : 'Reset',
+              () => setState(
+                  () => book.setDock(platform, IosShortcuts.defaultDock))),
+          Expanded(
+              child: ListView(
+                  padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+                  children: [
+                if (widget.platform == null)
+                  SessionSegments(
+                      labels: shortcutPlatforms,
+                      selected: shortcutPlatforms.indexOf(platform),
+                      onChange: (index) =>
+                          setState(() => platform = shortcutPlatforms[index])),
+                const SizedBox(height: 12),
+                IgnorePointer(
+                    child: ExcludeSemantics(
+                        child: SessionDock(
+                  autoHideSeconds: 0,
+                  microphoneIndex: slots.indexOf('@voice'),
+                  microphone: slots.contains('@voice')
+                      ? VoiceHold(
+                          start: noop,
+                          move: (_) {},
+                          cancel: noop,
+                          release: noop)
+                      : null,
+                  actions: [
+                    for (final id in slots)
+                      if (id != '@voice')
+                        (
+                          icon: items[id]!.icon,
+                          label: items[id]!.name,
+                          onTap: noop
+                        )
+                  ],
+                ))),
+                Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 12, 10, 10),
+                    child: Text(
+                        zh
+                            ? '拖动右侧把手排序，最多 6 项。更多始终保留。'
+                            : 'Drag to reorder up to 6 items. More stays available.',
+                        style: TextStyle(
+                            color: iosSecondary(context), fontSize: 13))),
+                ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: ReorderableListView(
+                        shrinkWrap: true,
+                        primary: false,
+                        physics: const NeverScrollableScrollPhysics(),
+                        buildDefaultDragHandles: false,
+                        onReorder: (old, next) {
+                          if (next > old) next--;
+                          slots.insert(next, slots.removeAt(old));
+                          save();
+                        },
+                        children: [
+                          for (final id in slots) row(id, selected: true)
+                        ])),
+                Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 22, 10, 10),
+                    child: Text(
+                        slots.length >= IosShortcuts.maxDock
+                            ? (zh
+                                ? '已满，移除一项后可添加'
+                                : 'Remove an item to add another')
+                            : (zh
+                                ? '可添加的操作和快捷键'
+                                : 'Available actions and shortcuts'),
+                        style: TextStyle(
+                            color: iosSecondary(context), fontSize: 14))),
+                ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: Column(children: [
+                      for (final id in available) row(id, selected: false)
+                    ])),
+              ]))
+        ])));
   }
 }

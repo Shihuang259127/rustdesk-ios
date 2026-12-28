@@ -22,6 +22,8 @@ import '../../models/shortcut_model.dart';
 import '../widgets/dialog.dart';
 import '../widgets/ios_voice_panel.dart' show VoiceHold;
 import '../widgets/mobile_surface.dart';
+import '../widgets/ios_shortcut_manager.dart';
+import '../widgets/ios_shortcuts.dart';
 import '../widgets/session_actions.dart';
 import 'home_page.dart';
 import 'mobile_keyboard_shortcuts_page.dart';
@@ -965,6 +967,25 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               : 'Hold to type as you speak. Turn off to review on release.'),
           initialValue: prefs.liveDictation,
           onToggle: (value) => saveSession((a) => a.liveDictation = value),
+        ),
+        SettingsTile.navigation(
+          leading: _icon(Icons.view_week_outlined),
+          title: Text(zh ? 'Dock 布局' : 'Dock layout'),
+          onPressed: (ctx) async {
+            final book = IosShortcuts(
+                bind.mainGetLocalOption(key: IosShortcuts.option),
+                bind.mainGetLocalOption(key: SessionActions.option).isEmpty
+                    ? const []
+                    : prefs.keys);
+            final before = book.encode();
+            await Navigator.push(
+                ctx, _settingsRoute((_) => DockLayoutSettings(book: book)));
+            final after = book.encode();
+            if (after != before) {
+              await bind.mainSetLocalOption(
+                  key: IosShortcuts.option, value: after);
+            }
+          },
         ),
         SettingsTile.switchTile(
           leading: _icon(Icons.dock_rounded),

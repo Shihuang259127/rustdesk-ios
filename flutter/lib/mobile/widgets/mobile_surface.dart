@@ -300,25 +300,65 @@ class _SessionSegmentsState extends State<SessionSegments> {
   }
 }
 
-class CanvasQuickButtons extends StatelessWidget {
+class CanvasQuickButtons extends StatefulWidget {
   const CanvasQuickButtons({
     super.key,
     required this.label,
     required this.locked,
     this.onLock,
     this.onFit,
+    this.shortcuts = const [],
+    this.positions = const {},
+    this.onMove,
   });
 
   final String label;
   final bool locked;
   final VoidCallback? onLock, onFit;
+  final List<({String id, String name, String hint, VoidCallback onTap})>
+      shortcuts;
+  final Map<String, Offset> positions;
+  final ValueChanged<Map<String, Offset>>? onMove;
+
+  @override
+  State<CanvasQuickButtons> createState() => _CanvasQuickButtonsState();
+}
+
+class _CanvasQuickButtonsState extends State<CanvasQuickButtons> {
+  static const targetSize = 48.0;
+  final _scroll = [ScrollController(), ScrollController()];
+  String? _drag;
+  Offset _point = Offset.zero;
+
+  @override
+  void dispose() {
+    for (final controller in _scroll) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  // Keep each button near its preferred height while leaving a full hit
+  // target for its neighbours. Overflow is scrolled on each side separately.
+  Map<String, double> _place(
+      List<String> ids, Map<String, double> desired, double height) {
+    final result = <String, double>{};
+    double next = 0;
+    for (final (i, id) in ids.indexed) {
+      final last = height - (ids.length - i) * targetSize;
+      final y = desired[id]!.clamp(next, last < next ? next : last).toDouble();
+      result[id] = y;
+      next = y + targetSize;
+    }
+    return result;
+  }
 
   @override
   Widget build(BuildContext context) {
     final zh = Localizations.localeOf(context).languageCode == 'zh';
-    const targetSize = 48.0;
-    Widget button(String name, VoidCallback callback, IconData icon,
-            {bool? toggled}) =>
+    final locked = widget.locked;
+    Widget button(String name, VoidCallback callback, IconData? icon,
+            {bool? toggled, String? text}) =>
         Semantics(
           label: name,
           button: true,
@@ -341,14 +381,36 @@ class CanvasQuickButtons extends StatelessWidget {
                             BorderSide(width: 0.7, color: Color(0x4DFFFFFF)),
                           ),
                         ),
-                  child: Icon(
-                    icon,
-                    size: 20,
-                    color: locked ? Colors.white60 : Colors.white,
-                    shadows: locked
-                        ? const [Shadow(color: Colors.black54, blurRadius: 2)]
-                        : null,
-                  ),
+                  child: text != null
+                      ? Center(
+                          child: ExcludeSemantics(
+                              child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(text,
+                                      maxLines: 1,
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: locked
+                                              ? Colors.white70
+                                              : Colors.white,
+                                          shadows: locked
+                                              ? const [
+                                                  Shadow(
+                                                      color: Colors.black87,
+                                                      blurRadius: 3)
+                                                ]
+                                              : null)))))
+                      : Icon(
+                          icon,
+                          size: 20,
+                          color: locked ? Colors.white60 : Colors.white,
+                          shadows: locked
+                              ? const [
+                                  Shadow(color: Colors.black54, blurRadius: 2)
+                                ]
+                              : null,
+                        ),
                 ),
               ),
             ),
@@ -358,32 +420,139 @@ class CanvasQuickButtons extends StatelessWidget {
     return SafeArea(
       child: LayoutBuilder(builder: (context, bounds) {
         if (bounds.maxHeight < targetSize) return const SizedBox.shrink();
-        final tools = <Widget>[
-          if (onLock != null)
-            button(
-              label,
-              onLock!,
-              locked ? Icons.lock_outlined : Icons.lock_open_outlined,
-              toggled: locked,
+        final tools = <String, Widget>{
+          if (widget.onLock != null)
+            '@lock': button(widget.label, widget.onLock!,
+                locked ? Icons.lock_outlined : Icons.lock_open_outlined,
+                toggled: locked),
+          if (widget.onFit != null)
+            '@fit': button(zh ? '适应窗口' : 'Fit window', widget.onFit!,
+                Icons.fit_screen_outlined),
+          for (final item in widget.shortcuts)
+            item.id: Tooltip(
+                message: item.hint,
+                excludeFromSemantics: true,
+                triggerMode: widget.onMove == null
+                    ? TooltipTriggerMode.longPress
+                    : TooltipTriggerMode.manual,
+                child: button(item.hint, item.onTap, null,
+                    text: item.name.characters.take(3).toString())),
+        };
+        late final viewport = context.findRenderObject() as RenderBox;
+        final height = bounds.maxHeight;
+        final width = bounds.maxWidth;
+        if (width < targetSize) return const SizedBox.shrink();
+        final sides = [<String>[], <String>[]];
+        for (final id in tools.keys) {
+          sides[widget.positions[id]?.dx == 1 ? 1 : 0].add(id);
+        }
+
+        double extent(int count) =>
+            height < count * targetSize ? count * targetSize : height;
+        double scroll(int side) =>
+            _scroll[side].hasClients ? _scroll[side].offset : 0;
+        final tops = <String, double>{};
+        for (final ids in sides) {
+          final h = extent(ids.length);
+          final desired = <String, double>{
+            for (final (index, id) in ids.indexed)
+              id: widget.positions[id] != null
+                  ? widget.positions[id]!.dy * (h - targetSize)
+                  : (h - ids.length * targetSize) / 2 + index * targetSize,
+          };
+          ids.sort((a, b) => desired[a]!.compareTo(desired[b]!));
+          tops.addAll(_place(ids, desired, h));
+        }
+
+        void drop(String id, Offset global) {
+          setState(() => _drag = null);
+          final point = viewport.globalToLocal(global);
+          final side = point.dx < width / 2 ? 0 : 1;
+          final ids = [...sides[side]]..remove(id);
+          final y = point.dy + scroll(side) - targetSize / 2;
+          // Crossing a neighbour's centre exchanges their order, even when
+          // the column already fills the available height.
+          final index = ids.indexWhere((other) =>
+              tops[other]! > y || (tops[other] == y && tops[id]! > y));
+          ids.insert(index < 0 ? ids.length : index, id);
+          final h = extent(ids.length);
+          final placed = _place(ids, {...tops, id: y}, h);
+          widget.onMove?.call({
+            ...widget.positions,
+            for (final e in placed.entries)
+              e.key: Offset(side.toDouble(),
+                  h == targetSize ? .5 : e.value / (h - targetSize)),
+          });
+        }
+
+        Widget movable(String id) {
+          final child = tools[id]!;
+          if (widget.onMove == null) return child;
+          return GestureDetector(
+            key: ValueKey(id),
+            onLongPressStart: (event) => setState(() {
+              _drag = id;
+              _point = viewport.globalToLocal(event.globalPosition);
+            }),
+            onLongPressMoveUpdate: (event) => setState(() {
+              _point = viewport.globalToLocal(event.globalPosition);
+            }),
+            onLongPressCancel: () {
+              if (_drag == id) setState(() => _drag = null);
+            },
+            onLongPressEnd: (event) {
+              if (_drag == id) drop(id, event.globalPosition);
+            },
+            child: Opacity(opacity: _drag == id ? .25 : 1, child: child),
+          );
+        }
+
+        Widget column(int side) {
+          final ids = sides[side];
+          final content = SizedBox(
+            width: targetSize,
+            height: extent(ids.length),
+            child: Stack(children: [
+              for (final id in ids)
+                Positioned(
+                    key: ValueKey(id),
+                    top: tops[id],
+                    left: 0,
+                    child: movable(id)),
+            ]),
+          );
+          return Positioned(
+            key: ValueKey(side),
+            left: side == 0 ? 6 : null,
+            right: side == 1 ? 6 : null,
+            top: 0,
+            bottom: 0,
+            width: targetSize,
+            child: ids.length * targetSize > height
+                ? SingleChildScrollView(
+                    controller: _scroll[side], child: content)
+                : content,
+          );
+        }
+
+        return Stack(children: [
+          for (final side in [0, 1])
+            if (sides[side].isNotEmpty) column(side),
+          if (tools[_drag] case final feedback?)
+            Positioned(
+              left: (_point.dx - 24).clamp(0.0, width - targetSize),
+              top: (_point.dy - 24).clamp(0.0, height - targetSize),
+              child: IgnorePointer(
+                  child: ExcludeSemantics(
+                      child: Transform.scale(scale: 1.15, child: feedback))),
             ),
-          if (onFit != null &&
-              (onLock == null || bounds.maxHeight >= targetSize * 2))
-            button(
-                zh ? '适应窗口' : 'Fit window', onFit!, Icons.fit_screen_outlined),
-        ];
-        return Align(
-          alignment: Alignment.centerLeft,
-          child: Padding(
-            padding: const EdgeInsets.only(left: 6),
-            child: Column(mainAxisSize: MainAxisSize.min, children: tools),
-          ),
-        );
+        ]);
       }),
     );
   }
 }
 
-typedef DockAction = ({IconData icon, String label, VoidCallback onTap});
+typedef DockAction = ({IconData? icon, String label, VoidCallback onTap});
 
 // Keep the session and its input connection alive under this local touchpad.
 class SessionTouchpad extends StatelessWidget {
@@ -507,6 +676,7 @@ class SessionDock extends StatefulWidget {
     this.backgroundTransparency = defaultTransparency,
     this.beforeTap,
     this.microphone,
+    this.microphoneIndex,
     this.listeningStatus,
     this.onHide,
     this.onShow,
@@ -517,6 +687,7 @@ class SessionDock extends StatefulWidget {
   final int autoHideSeconds;
   final int backgroundTransparency;
   final VoiceHold? microphone;
+  final int? microphoneIndex;
   final String? listeningStatus;
   final VoidCallback? beforeTap, onShow;
   final ValueChanged<bool>? onHide;
@@ -598,6 +769,7 @@ class _SessionDockState extends State<SessionDock> {
 
   static const _diameter = 50.0;
   static const _thickness = 60.0;
+  int get _micIndex => widget.microphoneIndex ?? widget.actions.length ~/ 2;
   int get _count => widget.actions.length + (widget.microphone == null ? 0 : 1);
 
   @override
@@ -655,7 +827,11 @@ class _SessionDockState extends State<SessionDock> {
                         final start = (available - extent) / 2 * open +
                             (widget.atEnd ? available - _diameter : 0) *
                                 (1 - open);
-                        final micStart = start + (length - _diameter) / 2;
+                        final slot = (extent - 10) / _count;
+                        final micSize = slot.clamp(0.0, _diameter).toDouble();
+                        final micStart = start +
+                            (length - micSize) / 2 +
+                            (_micIndex + .5 - _count / 2) * slot * open;
                         return Stack(children: [
                           Positioned(
                             left: vertical ? (_thickness - breadth) / 2 : start,
@@ -668,13 +844,12 @@ class _SessionDockState extends State<SessionDock> {
                           if (mic != null && open > 0)
                             Positioned(
                               left: vertical
-                                  ? (_thickness - _diameter) / 2
+                                  ? (_thickness - micSize) / 2
                                   : micStart,
                               top: vertical ? micStart : null,
-                              bottom:
-                                  vertical ? null : (breadth - _diameter) / 2,
-                              width: _diameter,
-                              height: _diameter,
+                              bottom: vertical ? null : (breadth - micSize) / 2,
+                              width: micSize,
+                              height: micSize,
                               child: IgnorePointer(
                                 ignoring: collapsed || open < .95,
                                 child: Opacity(
@@ -790,8 +965,7 @@ class _SessionDockState extends State<SessionDock> {
             direction: vertical ? Axis.vertical : Axis.horizontal,
             children: [
               for (final (index, action) in widget.actions.indexed) ...[
-                if (widget.microphone != null &&
-                    index == widget.actions.length ~/ 2)
+                if (widget.microphone != null && index == _micIndex)
                   const Spacer(),
                 Expanded(
                   child: Tooltip(
@@ -805,14 +979,33 @@ class _SessionDockState extends State<SessionDock> {
                         action.onTap();
                       },
                       child: Center(
-                          child: Icon(action.icon,
-                              size: 28,
-                              color: iosInk(context),
-                              shadows: _iconShadows(context))),
+                          child: action.icon == null
+                              ? Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(horizontal: 4),
+                                  child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                          action.label.characters
+                                              .take(4)
+                                              .toString(),
+                                          maxLines: 1,
+                                          style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w600,
+                                              color: iosInk(context),
+                                              shadows: _iconShadows(context)))))
+                              : Icon(action.icon,
+                                  size: 28,
+                                  color: iosInk(context),
+                                  shadows: _iconShadows(context))),
                     ),
                   ),
                 ),
               ],
+              if (widget.microphone != null &&
+                  _micIndex == widget.actions.length)
+                const Spacer(),
             ],
           ),
         ),
@@ -1097,6 +1290,7 @@ class _SessionMorePanelState extends State<SessionMorePanel> {
         title: Text(zh ? '进入小窗' : 'Picture in Picture'),
         onTap: widget.onPip);
     return SessionPanel(
+      key: PageStorageKey(page),
       title: title(page),
       onClose: widget.onClose,
       onBack: page == _MorePage.main
@@ -1181,6 +1375,7 @@ class SessionPanel extends CustomAlertDialog {
 
   @override
   Widget build(BuildContext context) {
+    var drag = 0.0;
     return FocusScope(
         autofocus: true,
         onKeyEvent: (_, event) {
@@ -1229,47 +1424,74 @@ class SessionPanel extends CustomAlertDialog {
                             top: Radius.circular(24)),
                         child:
                             Column(mainAxisSize: MainAxisSize.min, children: [
-                          Container(
-                              width: 40,
-                              height: 4,
-                              margin: const EdgeInsets.only(top: 9),
-                              decoration: BoxDecoration(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurface
-                                      .withOpacity(.2),
-                                  borderRadius: BorderRadius.circular(4))),
-                          Row(children: [
-                            if (onBack != null)
-                              IconButton(
-                                  onPressed: onBack,
-                                  icon: const Icon(
-                                      Icons.arrow_back_ios_new_rounded,
-                                      size: 18))
-                            else
-                              const SizedBox(width: 18),
-                            Expanded(
-                                child: DefaultTextStyle(
-                                    style: TextStyle(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurface,
-                                        fontSize: 19,
-                                        fontWeight: FontWeight.w600),
-                                    child: title!)),
-                            IconButton(
-                                onPressed: onClose,
-                                tooltip: MaterialLocalizations.of(context)
-                                    .closeButtonTooltip,
-                                icon: CircleAvatar(
-                                    radius: 15,
-                                    backgroundColor: iosCard(context),
-                                    child: Icon(Icons.expand_more_rounded,
-                                        size: 22,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurface)))
-                          ]),
+                          GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onVerticalDragStart:
+                                  onBack == null ? null : (_) => drag = 0,
+                              onVerticalDragUpdate: onBack == null
+                                  ? null
+                                  : (details) => drag += details.delta.dy,
+                              onVerticalDragEnd: onBack == null
+                                  ? null
+                                  : (details) {
+                                      if (drag > 40 ||
+                                          (details.primaryVelocity ?? 0) >
+                                              400) {
+                                        onClose();
+                                      }
+                                    },
+                              child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                        width: 40,
+                                        height: 4,
+                                        margin: const EdgeInsets.only(top: 9),
+                                        decoration: BoxDecoration(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurface
+                                                .withOpacity(.2),
+                                            borderRadius:
+                                                BorderRadius.circular(4))),
+                                    Row(children: [
+                                      if (onBack != null)
+                                        IconButton(
+                                            onPressed: onBack,
+                                            tooltip: MaterialLocalizations.of(
+                                                    context)
+                                                .backButtonTooltip,
+                                            icon: const Icon(
+                                                Icons
+                                                    .arrow_back_ios_new_rounded,
+                                                size: 18))
+                                      else
+                                        const SizedBox(width: 18),
+                                      Expanded(
+                                          child: DefaultTextStyle(
+                                              style: TextStyle(
+                                                  color: Theme.of(context)
+                                                      .colorScheme
+                                                      .onSurface,
+                                                  fontSize: 19,
+                                                  fontWeight: FontWeight.w600),
+                                              child: title!)),
+                                      IconButton(
+                                          onPressed: onClose,
+                                          tooltip:
+                                              MaterialLocalizations.of(context)
+                                                  .closeButtonTooltip,
+                                          icon: CircleAvatar(
+                                              radius: 15,
+                                              backgroundColor: iosCard(context),
+                                              child: Icon(
+                                                  Icons.expand_more_rounded,
+                                                  size: 22,
+                                                  color: Theme.of(context)
+                                                      .colorScheme
+                                                      .onSurface)))
+                                    ]),
+                                  ])),
                           Flexible(
                               child: SafeArea(
                                   top: false,

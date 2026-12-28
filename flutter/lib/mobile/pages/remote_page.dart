@@ -128,7 +128,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       gFFI.ffiModel.pi.sasEnabled;
 
   bool _editingAction = false;
-  bool _controllerMode = false;
+  bool get _controllerMode => _pipVideo.controller;
   bool _ready = false;
   Worker? _connectionWorker;
   int _connectionEpoch = 0;
@@ -141,6 +141,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       inputModel.keyboardInputAllowed;
 
   bool get _autoPip => _actions.autoPip && !bind.isDisableSettings();
+
+  void _setControllerMode(bool enabled, {bool startPip = false}) {
+    if (!mounted || !_ready || (enabled && !_canSend)) return;
+    if (_controllerMode != enabled) {
+      setState(() {
+        unawaited(_pipVideo.setController(gFFI, enabled));
+        if (enabled) _showBar = true;
+      });
+      // A suspended video stream cannot supply a live PiP preview.
+      if (enabled) {
+        unawaited(_pip('endPip'));
+      } else if (_autoPip && !startPip) {
+        unawaited(_pip('configurePip'));
+      }
+    }
+    if (startPip) unawaited(_pip('startPip'));
+  }
 
   Future<void> _pip(String method) async {
     if (!isIOS || !_ready) return;
@@ -157,6 +174,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           active != sessionId ||
           epoch != _connectionEpoch ||
           method == 'endPip') return;
+      if (_pipVideo.paused) return;
       if (ok == true) {
         // A static desktop may otherwise send no new frame after subscribing.
         await sessionRefreshVideo(active, gFFI.ffiModel.pi);
@@ -199,7 +217,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void _slideVoice(LongPressMoveUpdateDetails details) {
     final voice = _dictation;
     if (voice == null || voice.finishing) return;
-    final slide = VoiceSlide.fromDrag(details, MediaQuery.sizeOf(context));
+    final slide = VoiceSlide.fromDrag(details, MediaQuery.sizeOf(context),
+        rightInset: MediaQuery.paddingOf(context).right);
     if (slide != _voiceSlide) setState(() => _voiceSlide = slide);
   }
 
@@ -333,7 +352,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     await _editAction(action);
   }
 
-  Future<void> _editAction(QuickAction action, {String? draft}) async {
+  Future<void> _editAction(QuickAction action,
+      {String? draft, bool layoutOnly = false, bool dockLayout = false}) async {
     final active = sessionId;
     final epoch = _connectionEpoch;
     _editingAction = true;
@@ -352,8 +372,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           final sas = _allowSecureAttention;
           await Navigator.of(context).push(CupertinoPageRoute<void>(
             fullscreenDialog: true,
-            builder: (_) => IosShortcutManager(
-                book: _shortcuts, platform: platform, sas: sas),
+            builder: (_) => dockLayout
+                ? DockLayoutSettings(book: _shortcuts, platform: platform)
+                : layoutOnly
+                    ? CanvasLayoutSettings(
+                        book: _shortcuts,
+                        platform: platform,
+                        sas: sas,
+                        showLock: _showFloatingLock,
+                        showFit: _showFloatingFit)
+                    : IosShortcutManager(
+                        book: _shortcuts, platform: platform, sas: sas),
           ));
           final after = _shortcuts.encode();
           if (after != before) {
@@ -504,7 +533,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void _onInputPermissionChanged() {
     if (!_canSend) {
       _dictation?.cancel();
-      if (mounted && _controllerMode) setState(() => _controllerMode = false);
+      if (_controllerMode) _setControllerMode(false);
+    } else if (_controllerMode) {
+      _pipVideo.onDisplayChanged(gFFI);
     }
     if (_hasInput || (_panel == null && !_pinned && !_showEdit)) {
       return;
@@ -577,13 +608,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         isMac: peer == kPeerPlatformMacOS,
         extended: peer == kPeerPlatformWindows || peer == kPeerPlatformLinux,
         onChord: _sendChord,
-        onSecureAttention: _allowSecureAttention
-            ? () {
-                if (_canSend && gFFI.ffiModel.pi.sasEnabled) {
-                  bind.sessionCtrlAltDel(sessionId: sessionId);
-                }
-              }
-            : null,
+        onSecureAttention: _allowSecureAttention ? _secureAttention : null,
         onPrompt: (key) => sendPrompt(peer == kPeerPlatformMacOS, key),
         shortcuts: _shortcuts,
         pinned: _pinned,
@@ -615,7 +640,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     super.initState();
     if (isIOS) {
       _pipEvents.setMethodCallHandler((call) async {
-        if (!mounted || !_ready || call.arguments != _pipVideo.token) {
+        if (!mounted ||
+            !_ready ||
+            _controllerMode ||
+            call.arguments != _pipVideo.token) {
           return;
         }
         if (call.method == 'pipHidden') {
@@ -641,7 +669,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         _pipVideo.reset();
       }
       _ready = false;
-      _controllerMode = false;
       _lastViewport = null;
       _viewportTimer?.cancel();
       _pinned = false;
@@ -1188,6 +1215,68 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
+  void _secureAttention() {
+    if (_canSend && _allowSecureAttention) {
+      bind.sessionCtrlAltDel(sessionId: sessionId);
+    }
+  }
+
+  void _executeShortcut(String peer, IosShortcut item) {
+    if (!_canSend ||
+        _composing ||
+        _editingAction ||
+        _dictation != null ||
+        peer != gFFI.ffiModel.pi.platform ||
+        ModalRoute.of(context)?.isCurrent != true) return;
+    item.execute(
+      onKey: inputModel.inputKey,
+      onPrompt: (key) => sendPrompt(peer == kPeerPlatformMacOS, key),
+      onChord: _sendChord,
+      onSecureAttention: _secureAttention,
+    );
+  }
+
+  Widget _canvasButtons(bool landscape, bool keyboard) {
+    final peer = gFFI.ffiModel.pi.platform;
+    final ids = _shortcuts.desktop(peer);
+    final orientation = MediaQuery.orientationOf(context);
+    final items = <String, IosShortcut>{
+      if (ids.isNotEmpty && _canSend)
+        for (final item
+            in _shortcuts.items(context, peer, sas: _allowSecureAttention))
+          item.id: item,
+    };
+    if (!_showFloatingLock && !_showFloatingFit && items.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: EdgeInsets.only(
+          right: landscape && !keyboard ? 68 : 0,
+          bottom: !landscape && !keyboard ? 76 : 0),
+      child: Selector<CanvasModel, bool>(
+        selector: (_, canvas) => canvas.locked,
+        builder: (_, locked, __) => CanvasQuickButtons(
+          key: ValueKey((peer, orientation, keyboard)),
+          positions: _shortcuts.layout(peer, orientation),
+          label: translate('Lock canvas'),
+          locked: locked,
+          onLock: _showFloatingLock ? () => _runAction(QuickAction.lock) : null,
+          onFit: _showFloatingFit ? gFFI.canvasModel.fitMobileWindow : null,
+          shortcuts: [
+            for (final id in ids)
+              if (items[id] case final item?)
+                (
+                  id: item.id,
+                  name: item.name,
+                  hint: '${item.name} · ${item.hint(peer)}',
+                  onTap: () => _executeShortcut(peer, item)
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _iosCanvas(
           bool keyboardIsVisible, bool showIosKeyboard, bool landscape) =>
       Stack(fit: StackFit.expand, children: [
@@ -1200,7 +1289,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             landscape: landscape && !showIosKeyboard,
             showDock: !showIosKeyboard,
             onExit: () => _afterDictation(() {
-              if (mounted) setState(() => _controllerMode = false);
+              _setControllerMode(false);
             }),
             gestures: (pad) => RawTouchGestureDetectorRegion(
                 ffi: gFFI, trackpadOnly: true, child: pad),
@@ -1238,20 +1327,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 ? const SizedBox.shrink()
                 : getBottomAppBar(vertical: landscape)),
           ),
-        if (_ready &&
-            !_editingAction &&
-            !_controllerMode &&
-            (_showFloatingLock || _showFloatingFit))
-          Selector<CanvasModel, bool>(
-            selector: (_, canvas) => canvas.locked,
-            builder: (_, locked, __) => CanvasQuickButtons(
-              label: translate('Lock canvas'),
-              locked: locked,
-              onLock:
-                  _showFloatingLock ? () => _runAction(QuickAction.lock) : null,
-              onFit: _showFloatingFit ? gFFI.canvasModel.fitMobileWindow : null,
-            ),
-          ),
+        if (_ready && !_editingAction && !_controllerMode)
+          _canvasButtons(landscape, showIosKeyboard),
       ]);
 
   double _sideKeyboardWidth(BuildContext context) {
@@ -1360,6 +1437,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       final live = _dictation;
       final canSend = _canSend;
       void keyboard() => openKeyboard(preferComputer: vertical);
+      final peer = ffiModel.pi.platform;
+      final items = dockItems(context, _shortcuts, peer,
+          keyboard: input, canSend: canSend, sas: _allowSecureAttention);
+      final slots = _shortcuts.dock(peer).where(items.containsKey).toList();
+      void run(String id) {
+        if (id == '@keyboard') {
+          keyboard();
+        } else if (id == '@more') {
+          setState(() => _showEdit = false);
+          showActions(widget.id);
+        } else if (id == 'Enter' || id == 'Tab') {
+          _sendChord(id);
+        } else if (items[id]?.shortcut case final shortcut?) {
+          _executeShortcut(peer, shortcut);
+        }
+      }
+
       return SessionDock(
           autoHideSeconds: _actions.dockAutoHide ? _actions.dockSeconds : 0,
           backgroundTransparency: _actions.dockTransparency,
@@ -1371,7 +1465,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               gFFI.chatModel.chatWindowOverlayEntry != null,
           onShow: () => setState(() => _showBar = true),
           beforeTap: _closeTool,
-          microphone: canSend ? _voiceHold : null,
+          microphoneIndex: slots.indexOf('@voice'),
+          microphone: slots.contains('@voice') ? _voiceHold : null,
           listeningStatus: live == null
               ? null
               : live.finishing
@@ -1381,32 +1476,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       : (zh ? '正在启动听写' : 'Starting dictation'),
           onHide: (atEnd) => _collapseDock(vertical, atEnd),
           actions: [
-            if (input)
-              (
-                icon: Icons.keyboard_outlined,
-                label: translate('Keyboard'),
-                onTap: () => _afterDictation(keyboard)
-              ),
-            if (canSend) ...[
-              (
-                icon: Icons.keyboard_return_rounded,
-                label: 'Enter',
-                onTap: () => _afterDictation(() => _sendChord('Enter'))
-              ),
-              (
-                icon: Icons.keyboard_tab_rounded,
-                label: 'Tab',
-                onTap: () => _afterDictation(() => _sendChord('Tab'))
-              ),
-            ],
-            (
-              icon: Icons.more_horiz_rounded,
-              label: translate('More'),
-              onTap: () => _afterDictation(() {
-                    setState(() => _showEdit = false);
-                    showActions(widget.id);
-                  })
-            ),
+            for (final id in slots)
+              if (id != '@voice')
+                (
+                  icon: items[id]!.icon,
+                  label: items[id]!.name,
+                  onTap: () => _afterDictation(() => run(id))
+                ),
           ]);
     }
     return BottomAppBar(
@@ -1679,7 +1755,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     ];
   }
 
-  void showActions(String id) async {
+  void showActions(String id, {PageStorageBucket? history}) async {
     final size = MediaQuery.of(context).size;
     final x = 120.0;
     final y = size.height;
@@ -1687,7 +1763,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final menus = toolbarControls(context, id, gFFI);
 
     if (iosLayout) {
-      await _showSessionActions(mobileActionMenus, menus);
+      await _showSessionActions(
+          mobileActionMenus, menus, history ?? PageStorageBucket());
       return;
     }
     final List<PopupMenuEntry<int>> more = [
@@ -1754,13 +1831,21 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _showDockDisplay() async {
+  bool get _canOpenMouseSettings =>
+      _hasInput &&
+      !gFFI.ffiModel.isPeerAndroid &&
+      bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) != 'Y';
+
+  Future<void> _showDockDisplay(VoidCallback onBack) async {
     final zh = Localizations.localeOf(context).languageCode == 'zh';
     setState(() => _showEdit = false);
     final request = _toolRequest;
     await showOptions(context, widget.id, gFFI.dialogManager,
         tag: _toolTag,
+        onBack: onBack,
+        includeCursor: !_canOpenMouseSettings,
         stillSelected: () => _toolRequest == request,
+        editButtons: () => _editAction(QuickAction.settings, layoutOnly: true),
         floatingLock: TToggleMenu(
           child: Text(zh ? '显示悬浮锁' : 'Show floating lock button'),
           value: _showFloatingLock,
@@ -1788,13 +1873,27 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         ));
   }
 
-  Future<void> _showDockMouse() async {
-    if (!_hasInput) return;
+  Future<void> _showDockMouse(VoidCallback onBack) async {
+    if (!_canOpenMouseSettings) return;
+    final request = _toolRequest;
+    final epoch = _connectionEpoch;
+    final cursor =
+        bind.mainGetBuildinOption(key: kOptionHideToolbarDisplaySettings) == 'Y'
+            ? <TToggleMenu>[]
+            : await toolbarCursor(context, widget.id, gFFI);
+    if (!mounted ||
+        request != _toolRequest ||
+        epoch != _connectionEpoch ||
+        !_canOpenMouseSettings) return;
     await gFFI.dialogManager.show(
         (_, close, ctx) => SessionPanel(
             title: Localizations.localeOf(ctx).languageCode == 'zh'
                 ? '鼠标与手势'
                 : translate('Mouse mode'),
+            onBack: () {
+              onBack();
+              close();
+            },
             onClose: close,
             child: SessionGroup(children: [
               ListenableBuilder(
@@ -1805,6 +1904,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   onChanged: (value) => gFFI.canvasModel.setLocked(value),
                 ),
               ),
+              ...cursor.map(_sessionToggle),
               _gestureHelp(),
             ])),
         tag: _toolTag,
@@ -1812,8 +1912,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         backDismiss: true);
   }
 
-  Future<void> _showSessionActions(
-      List<TTextMenu> android, List<TTextMenu> menus) async {
+  Future<void> _showSessionActions(List<TTextMenu> android,
+      List<TTextMenu> menus, PageStorageBucket history) async {
     final active = sessionId;
     final epoch = _connectionEpoch;
     final hadInput = _hasInput;
@@ -1849,30 +1949,34 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                             }
                           }));
           final zh = Localizations.localeOf(sheet).languageCode == 'zh';
-          return SessionMorePanel(
+          void openSettings(Future<void> Function(VoidCallback) open) {
+            finish(() async {
+              final request = _toolRequest;
+              var back = false;
+              await _withDockTool(() => open(() => back = true));
+              if (back &&
+                  mounted &&
+                  request == _toolRequest &&
+                  active == sessionId &&
+                  epoch == _connectionEpoch) {
+                showActions(widget.id, history: history);
+              }
+            });
+          }
+
+          final panel = SessionMorePanel(
             onClose: finish,
-            onDisplay: displayHidden
-                ? null
-                : () => finish(() => _withDockTool(_showDockDisplay)),
+            onDisplay:
+                displayHidden ? null : () => openSettings(_showDockDisplay),
             controller: _controllerMode,
             onController: !_canSend ||
                     gFFI.ffiModel.isPeerAndroid ||
                     gFFI.connType != ConnType.defaultConn
                 ? null
-                : () => finish(() {
-                      if (!_canSend) return;
-                      setState(() {
-                        _controllerMode = !_controllerMode;
-                        _showBar = true;
-                      });
-                    }),
-            onMouse: !hadInput ||
-                    gFFI.ffiModel.isPeerAndroid ||
-                    bind.mainGetBuildinOption(
-                            key: kOptionHideToolbarKeyboardSettings) ==
-                        'Y'
-                ? null
-                : () => finish(() => _withDockTool(_showDockMouse)),
+                : () => finish(() => _setControllerMode(!_controllerMode)),
+            onMouse: _canOpenMouseSettings
+                ? () => openSettings(_showDockMouse)
+                : null,
             mobileActions: android.isNotEmpty && !gFFI.ffiModel.viewOnly
                 ? ExpansionTile(
                     title: Text(translate('Mobile Actions')),
@@ -1881,6 +1985,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 : null,
             controls: controls.map(menuTile).toList(),
             tools: [
+              if (!bind.isDisableSettings())
+                ListTile(
+                  leading: const Icon(Icons.view_week_outlined),
+                  title: Text(zh ? 'Dock 布局' : 'Dock layout'),
+                  onTap: () => finish(() =>
+                      _editAction(QuickAction.settings, dockLayout: true)),
+                ),
               if (hadInput && gFFI.ffiModel.isPeerAndroid)
                 ListTile(
                     leading: const Icon(Icons.phone_android),
@@ -1913,10 +2024,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               ...session.map(menuTile),
             ],
             autoPip: _autoPip,
-            onPip: () => finish(() => _pip('startPip')),
+            onPip: () =>
+                finish(() => _setControllerMode(false, startPip: true)),
             onHideToolbar: () => finish(() => setState(() => _showBar = false)),
             onDisconnect: () => finish(() => clientClose(active, gFFI)),
           );
+          return PageStorage(bucket: history, child: panel);
         });
     if (mounted && active == sessionId && epoch == _connectionEpoch) {
       action?.call();
@@ -2350,12 +2463,36 @@ class CursorPaint extends StatelessWidget {
     }
     final s2 = s < mins ? mins : s;
     final adjust = c.getAdjustY();
+    final x = (m.x - hotx) * factor + c.x / s2;
+    final y = (m.y - hoty) * factor + (c.y + adjust) / s2;
+    if (iosLayout) {
+      // Give the cursor its own bounded layer. Desktop frames can then
+      // repaint underneath it without rasterizing a stationary cursor.
+      if (!x.isFinite || !y.isFinite || !s2.isFinite) {
+        return const SizedBox.shrink();
+      }
+      return Positioned(
+        left: x.truncateToDouble() * s2,
+        top: y.truncateToDouble() * s2,
+        width: image.width * s2,
+        height: image.height * s2,
+        child: IgnorePointer(
+          child: RepaintBoundary(
+            child: RawImage(
+              image: image,
+              fit: BoxFit.fill,
+              filterQuality: (s2 - 1).abs() <= .001
+                  ? FilterQuality.none
+                  : s2 > 10
+                      ? FilterQuality.high
+                      : FilterQuality.medium,
+            ),
+          ),
+        ),
+      );
+    }
     return CustomPaint(
-      painter: ImagePainter(
-          image: image,
-          x: (m.x - hotx) * factor + c.x / s2,
-          y: (m.y - hoty) * factor + (c.y + adjust) / s2,
-          scale: s2),
+      painter: ImagePainter(image: image, x: x, y: y, scale: s2),
     );
   }
 }
@@ -2396,10 +2533,34 @@ List<TToggleMenu> _privacyOptions(
   return [];
 }
 
+Widget _sessionToggle(TToggleMenu menu) {
+  final value = menu.value.obs;
+  void change(bool? v) {
+    menu.onChanged?.call(v);
+    if (v != null) value.value = v;
+  }
+
+  return Obx(() => iosLayout
+      ? SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: menu.child,
+          value: value.value,
+          onChanged: menu.onChanged == null ? null : change)
+      : CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
+          title: menu.child,
+          value: value.value,
+          onChanged: menu.onChanged == null ? null : change));
+}
+
 Future<void> showOptions(
     BuildContext context, String id, OverlayDialogManager dialogManager,
     {String? tag,
     bool Function()? stillSelected,
+    VoidCallback? onBack,
+    bool includeCursor = true,
+    VoidCallback? editButtons,
     TToggleMenu? floatingLock,
     TToggleMenu? floatingFit}) async {
   final activeSession = gFFI.sessionId;
@@ -2467,7 +2628,8 @@ Future<void> showOptions(
   List<TRadioMenu<String>> imageQualityRadios =
       await toolbarImageQuality(context, id, gFFI);
   List<TRadioMenu<String>> codecRadios = await toolbarCodec(context, id, gFFI);
-  List<TToggleMenu> cursorToggles = await toolbarCursor(context, id, gFFI);
+  final cursorToggles =
+      includeCursor ? await toolbarCursor(context, id, gFFI) : <TToggleMenu>[];
   List<TToggleMenu> displayToggles =
       await toolbarDisplayToggle(context, id, gFFI);
   if (isMobile) {
@@ -2535,27 +2697,6 @@ Future<void> showOptions(
                       : const SizedBox.shrink()),
                 ]))));
 
-    Widget toggle(TToggleMenu menu) {
-      final value = menu.value.obs;
-      void change(bool? v) {
-        menu.onChanged?.call(v);
-        if (v != null) value.value = v;
-      }
-
-      return Obx(() => iosLayout
-          ? SwitchListTile.adaptive(
-              contentPadding: EdgeInsets.zero,
-              title: menu.child,
-              value: value.value,
-              onChanged: menu.onChanged == null ? null : change)
-          : CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              visualDensity: VisualDensity.compact,
-              title: menu.child,
-              value: value.value,
-              onChanged: menu.onChanged == null ? null : change));
-    }
-
     Widget privacyModeWidget = Offstage();
     if (privacyModeList.length > 1) {
       privacyModeWidget = ListTile(
@@ -2600,6 +2741,12 @@ Future<void> showOptions(
       return SessionPanel(
           title: translate('Display Settings'),
           titleTrailing: _connectionStatus(context),
+          onBack: onBack == null
+              ? null
+              : () {
+                  onBack();
+                  close();
+                },
           onClose: close,
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             if (displays.isNotEmpty)
@@ -2607,9 +2754,22 @@ Future<void> showOptions(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: Column(children: displays)),
             SessionGroup(children: [
-              toggle(displayToggles.first),
-              if (floatingLock != null) toggle(floatingLock),
-              if (floatingFit != null) toggle(floatingFit),
+              _sessionToggle(displayToggles.first),
+              if (floatingLock != null) _sessionToggle(floatingLock),
+              if (floatingFit != null) _sessionToggle(floatingFit),
+              if (editButtons != null)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                      Localizations.localeOf(context).languageCode == 'zh'
+                          ? '悬浮按钮布局'
+                          : 'Floating button layout'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    close();
+                    editButtons();
+                  },
+                ),
               if (viewStyleRadios.isNotEmpty) scaleControls,
             ]),
             if (imageQualityRadios.isNotEmpty ||
@@ -2632,13 +2792,13 @@ Future<void> showOptions(
                 privacyModeList.length > 1 ||
                 cursorToggles.isNotEmpty)
               SessionGroup(children: [
-                ...displayToggles.skip(1).map(toggle),
+                ...displayToggles.skip(1).map(_sessionToggle),
                 if (privacyModeList.length > 1) privacyModeWidget,
                 if (cursorToggles.isNotEmpty)
                   ExpansionTile(
                       tilePadding: EdgeInsets.zero,
                       title: Text(translate('Mouse mode')),
-                      children: cursorToggles.map(toggle).toList()),
+                      children: cursorToggles.map(_sessionToggle).toList()),
               ]),
             if (canvasActions.isNotEmpty)
               SessionGroup(children: [
@@ -2668,9 +2828,9 @@ Future<void> showOptions(
         ...choices(codecRadios, codec),
         if (codecRadios.isNotEmpty) const Divider(color: MyTheme.border),
         ...popupDialogMenus,
-        ...cursorToggles.map(toggle),
+        ...cursorToggles.map(_sessionToggle),
         if (cursorToggles.isNotEmpty) const Divider(color: MyTheme.border),
-        ...displayToggles.map(toggle),
+        ...displayToggles.map(_sessionToggle),
         privacyModeWidget,
       ]),
     );

@@ -61,7 +61,70 @@ void main() {
     video = IosPipVideo();
   });
 
-  test('only a background dismissal drops the video subscription', () async {
+  test('controller keeps video paused across background and resume', () async {
+    await video.setController(session, true);
+    await video.setHidden(session, true);
+    await video.setHidden(session, false);
+    await video.setController(session, true);
+    expect(video.controller, isTrue);
+    expect(bridge.calls, ['subscribe []']);
+    await video.setController(session, false);
+    expect(bridge.calls, ['subscribe []', 'subscribe [1]', 'refresh 1']);
+  });
+
+  test('controller exit cannot resume a hidden session', () async {
+    await video.setController(session, true);
+    await video.setHidden(session, true);
+    await video.setController(session, false);
+    expect(bridge.calls, ['subscribe []']);
+    await video.setHidden(session, false);
+    expect(bridge.calls, ['subscribe []', 'subscribe [1]', 'refresh 1']);
+  });
+
+  test('rapid controller exit waits for pause before restoring the desktop',
+      () async {
+    bridge.hold = Completer<void>();
+    final pause = video.setController(session, true);
+    await Future<void>.delayed(Duration.zero);
+    final resume = video.setController(session, false);
+    expect(bridge.calls, ['subscribe []']);
+    bridge.hold!.complete();
+    await Future.wait([pause, resume]);
+    expect(bridge.calls, ['subscribe []', 'subscribe [1]', 'refresh 1']);
+  });
+
+  test('controller on a legacy peer does not request an empty display list',
+      () async {
+    session.ffiModel.pi.isSupportMultiUiSession = false;
+    await video.setController(session, true);
+    expect(video.controller, isTrue);
+    expect(bridge.calls, isEmpty);
+    await video.setController(session, false);
+    expect(bridge.calls, ['refresh 1']);
+  });
+
+  test('controller pauses a switched monitor and restores that selection',
+      () async {
+    await video.setController(session, true);
+    video.onDisplayChanged(session);
+    session.ffiModel.pi.currentDisplay = 0;
+    video.onDisplayChanged(session);
+    await video.setController(session, true);
+    expect(bridge.calls, ['subscribe []', 'subscribe []']);
+    await video.setController(session, false);
+    expect(bridge.calls.skip(2), ['subscribe [0]', 'refresh 0']);
+  });
+
+  test('reconnect clears controller mode and cancels queued changes', () async {
+    final pause = video.setController(session, true);
+    video.reset();
+    await pause;
+    expect(video.controller, isFalse);
+    expect(video.paused, isFalse);
+    expect(bridge.calls, isEmpty);
+  });
+
+  test('background dismissal drops the video subscription', () async {
     await video.setHidden(session, false);
     expect(bridge.calls, isEmpty);
     await video.setHidden(session, true);

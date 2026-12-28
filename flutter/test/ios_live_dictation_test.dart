@@ -181,6 +181,32 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('voice feedback stays compact and leaves the Dock clear',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final level = ValueNotifier<double>(1);
+    addTearDown(level.dispose);
+    for (final size in [const Size(440, 956), const Size(956, 440)]) {
+      t.view.physicalSize = size;
+      await t.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: IosVoicePanel(
+                  slide: VoiceSlide.listen,
+                  level: level,
+                  started: true,
+                  finishing: false))));
+      await t.pumpAndSettle();
+      final box = t.getRect(find.byKey(const ValueKey('voice-feedback')));
+      expect(box.size, const Size(240, 88));
+      if (size.width > size.height) {
+        expect(size.width - box.right, 76);
+      } else {
+        expect(size.height - box.bottom, 76);
+      }
+    }
+  });
+
   test('landscape slide targets follow the right-aligned panel', () {
     VoiceSlide at(double x) => VoiceSlide.fromDrag(
         LongPressMoveUpdateDetails(
@@ -188,7 +214,7 @@ void main() {
             offsetFromOrigin: Offset(x - 755, 0)),
         const Size(844, 390));
     expect(at(750), VoiceSlide.listen);
-    expect(at(660), VoiceSlide.edit);
+    expect(at(680), VoiceSlide.edit);
     expect(at(530), VoiceSlide.discard);
   });
 

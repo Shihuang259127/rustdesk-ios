@@ -12,17 +12,42 @@ class IosPipVideo {
   int _token = ++_nextToken;
   int get token => _token;
   bool _hidden = false;
+  bool _controller = false;
+  bool get controller => _controller;
+  bool get paused => _hidden || _controller;
+  int? _pausedDisplay;
   Future<void> _pending = Future.value();
 
   void reset() {
     _token = ++_nextToken;
     _hidden = false;
+    _controller = false;
+    _pausedDisplay = null;
     _pending = Future.value();
   }
 
   Future<void> setHidden(FFI ffi, bool hidden) {
-    if (hidden == _hidden) return _pending;
+    final wasPaused = paused;
     _hidden = hidden;
+    return wasPaused == paused ? _pending : _sync(ffi);
+  }
+
+  Future<void> setController(FFI ffi, bool enabled) {
+    final wasPaused = paused;
+    _controller = enabled;
+    return wasPaused == paused ? _pending : _sync(ffi);
+  }
+
+  // Selecting a different monitor also subscribes to it in the native client.
+  void onDisplayChanged(FFI ffi) {
+    if (paused && _pausedDisplay != ffi.ffiModel.pi.currentDisplay) {
+      _sync(ffi);
+    }
+  }
+
+  Future<void> _sync(FFI ffi) {
+    final suspend = paused;
+    _pausedDisplay = suspend ? ffi.ffiModel.pi.currentDisplay : null;
     final current = token;
     final id = ffi.sessionId;
     bool active() =>
@@ -33,13 +58,13 @@ class IosPipVideo {
 
     // A quick return must not let the unsubscribe finish after the restore.
     _pending = _pending.then((_) async {
-      if (!active() || hidden != _hidden) return;
+      if (!active() || suspend != paused) return;
       final pi = ffi.ffiModel.pi;
       if (pi.isSupportMultiUiSession && pi.displays.isNotEmpty) {
         // CaptureDisplays with an empty set drops only this connection's
         // video subscriptions. Leave the selected display and canvas alone.
         final display = pi.currentDisplay;
-        final displays = hidden
+        final displays = suspend
             ? Int32List(0)
             : display == kAllDisplayValue
                 ? Int32List.fromList(
@@ -48,11 +73,11 @@ class IosPipVideo {
         await bind.sessionSwitchDisplay(
             isDesktop: false, sessionId: id, value: displays);
       }
-      if (!hidden && !_hidden && active()) {
+      if (!suspend && !paused && active()) {
         await sessionRefreshVideo(id, pi);
       }
     }).catchError((Object error) {
-      debugPrint('PiP display subscription: $error');
+      debugPrint('iOS display subscription: $error');
     });
     return _pending;
   }

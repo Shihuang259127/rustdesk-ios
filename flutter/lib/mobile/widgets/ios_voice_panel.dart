@@ -32,12 +32,16 @@ enum VoiceSlide {
   discard,
   edit;
 
-  static VoiceSlide fromDrag(LongPressMoveUpdateDetails details, Size screen) {
+  static VoiceSlide fromDrag(LongPressMoveUpdateDetails details, Size screen,
+      {double rightInset = 0}) {
     final delta = details.offsetFromOrigin;
     if (screen.width > screen.height) {
       // The landscape microphone is at the right edge, not at the split.
       if (delta.dx > -40 && delta.dy > -48) return listen;
-      final split = screen.width - IosVoicePanel.widthFor(screen.width) / 2;
+      final split = screen.width -
+          rightInset -
+          IosVoicePanel.gap -
+          IosVoicePanel.width / 2;
       return details.globalPosition.dx < split ? discard : edit;
     }
     if (delta.dy > -48) return listen;
@@ -59,8 +63,7 @@ class IosVoicePanel extends StatelessWidget {
     required this.finishing,
   });
 
-  static double widthFor(double available) =>
-      available.clamp(0.0, 480.0).toDouble();
+  static const width = 240.0, gap = 76.0;
   static const _bars = [6, 11, 19, 9, 25, 14, 31, 17, 24, 8, 14, 10, 6];
 
   final VoiceSlide slide;
@@ -94,198 +97,112 @@ class IosVoicePanel extends StatelessWidget {
                 : started
                     ? instruction
                     : (zh ? '正在启动听写' : 'Starting dictation');
-    final tint = dark ? const Color(0xffc5c8ce) : const Color(0xff70737a);
+    final tint = dark ? Colors.white : const Color(0xff373b44);
     return AbsorbPointer(
-      child: LayoutBuilder(builder: (context, bounds) {
-        final width = widthFor(bounds.maxWidth);
-        final height = (width * .85).clamp(0.0, bounds.maxHeight).toDouble();
-        return Align(
+      child: SafeArea(
+        child: Padding(
+          padding: EdgeInsets.only(
+              right: landscape ? gap : 0, bottom: landscape ? 0 : gap),
+          child: Align(
             alignment:
                 landscape ? Alignment.centerRight : Alignment.bottomCenter,
-            child: SizedBox(
-              width: width,
-              height: height,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(36),
-                child: CustomPaint(
-                  painter: _VoiceBackground(
-                      dark, choosing ? slide : VoiceSlide.listen),
-                  child: Stack(alignment: Alignment.center, children: [
-                    Align(
-                      alignment: const Alignment(0, -.78),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 18),
-                        child: FittedBox(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Container(
+                key: const ValueKey('voice-feedback'),
+                width: width,
+                height: 88,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color:
+                      dark ? const Color(0xf2292c32) : const Color(0xf2f5f6fa),
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(color: Colors.white38, width: .5),
+                  boxShadow: const [
+                    BoxShadow(
+                        blurRadius: 16,
+                        color: Colors.black26,
+                        offset: Offset(0, 4))
+                  ],
+                ),
+                child: Column(children: [
+                  SizedBox(
+                      height: 24,
+                      child: FittedBox(
                           fit: BoxFit.scaleDown,
                           child: Text(hint,
-                              semanticsLabel: hint,
                               style: TextStyle(
-                                  color: tint,
-                                  fontSize: 16,
-                                  fontWeight: choosing
-                                      ? FontWeight.w600
-                                      : FontWeight.w400)),
-                        ),
-                      ),
-                    ),
-                    if (choosing)
-                      for (final choice in [
-                        VoiceSlide.discard,
-                        VoiceSlide.edit
-                      ])
-                        Align(
-                          alignment: Alignment(
-                              choice == VoiceSlide.discard ? -.63 : .63, .025),
-                          child: Transform.rotate(
-                            angle: choice == VoiceSlide.discard ? -.17 : .17,
-                            child: Text(
-                                choice == VoiceSlide.discard
-                                    ? (zh ? '撤回' : 'Discard')
-                                    : (zh ? '编辑' : 'Edit'),
-                                style: TextStyle(
-                                    letterSpacing: zh ? 4 : 0,
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.w600,
-                                    color: slide != choice
-                                        ? tint
-                                        : choice == VoiceSlide.discard
-                                            ? const Color(0xffdf5354)
-                                            : const Color(0xff2eae81))),
-                          ),
-                        )
-                    else
-                      Align(
-                        alignment: const Alignment(0, -.22),
-                        child: ValueListenableBuilder<double>(
-                          valueListenable: level,
-                          builder: (context, volume, _) =>
-                              TweenAnimationBuilder<double>(
-                            duration: MediaQuery.disableAnimationsOf(context)
-                                ? Duration.zero
-                                : const Duration(milliseconds: 95),
-                            tween: Tween<double>(end: finishing ? 0.0 : volume),
-                            builder: (_, value, __) => Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                for (var i = 0; i < _bars.length; i++)
-                                  Container(
-                                    width: 4.5,
-                                    margin: const EdgeInsets.symmetric(
-                                        horizontal: 3.2),
-                                    height: 6 + value * _bars[i],
-                                    decoration: BoxDecoration(
-                                      color: Color.lerp(
-                                          const Color(0xff57c394),
-                                          const Color(0xff5bc7d1),
-                                          i / (_bars.length - 1)),
-                                      borderRadius: BorderRadius.circular(3),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    if (height > 155)
-                      Align(
-                        alignment: const Alignment(0, .72),
-                        child:
-                            Icon(Icons.mic_none_rounded, size: 29, color: tint),
-                      ),
-                  ]),
-                ),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                  color: tint)))),
+                  Expanded(
+                      child: choosing
+                          ? Row(children: [
+                              for (final choice in [
+                                VoiceSlide.discard,
+                                VoiceSlide.edit
+                              ])
+                                Expanded(
+                                    child: Container(
+                                  alignment: Alignment.center,
+                                  margin: const EdgeInsets.fromLTRB(3, 5, 3, 1),
+                                  decoration: BoxDecoration(
+                                      color: slide != choice
+                                          ? tint.withOpacity(.06)
+                                          : choice == VoiceSlide.discard
+                                              ? const Color(0xffd74448)
+                                              : const Color(0xff148264),
+                                      borderRadius: BorderRadius.circular(16)),
+                                  child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                          choice == VoiceSlide.discard
+                                              ? (zh ? '撤回' : 'Discard')
+                                              : (zh ? '编辑' : 'Edit'),
+                                          style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w600,
+                                              color: slide == choice
+                                                  ? Colors.white
+                                                  : tint))),
+                                ))
+                            ])
+                          : ValueListenableBuilder<double>(
+                              valueListenable: level,
+                              builder: (context, volume, _) =>
+                                  TweenAnimationBuilder<double>(
+                                duration:
+                                    MediaQuery.disableAnimationsOf(context)
+                                        ? Duration.zero
+                                        : const Duration(milliseconds: 95),
+                                tween: Tween<double>(
+                                    end: finishing ? 0.0 : volume),
+                                builder: (_, value, __) => Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      for (var i = 0; i < _bars.length; i++)
+                                        Container(
+                                            width: 4,
+                                            margin: const EdgeInsets.symmetric(
+                                                horizontal: 2.5),
+                                            height: 5 + value * _bars[i],
+                                            decoration: BoxDecoration(
+                                                color: Color.lerp(
+                                                    const Color(0xff37b887),
+                                                    const Color(0xff39b3cd),
+                                                    i / (_bars.length - 1)),
+                                                borderRadius:
+                                                    BorderRadius.circular(3))),
+                                    ]),
+                              ),
+                            )),
+                ]),
               ),
-            ));
-      }),
+            ),
+          ),
+        ),
+      ),
     );
   }
-}
-
-class _VoiceBackground extends CustomPainter {
-  const _VoiceBackground(this.dark, this.slide);
-  final bool dark;
-  final VoiceSlide slide;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width, h = size.height;
-    final box = Offset.zero & size;
-    final base = dark ? const Color(0xff282d36) : const Color(0xffdedfe5);
-    canvas.drawRect(box, Paint()..color = base);
-    void glow(double x, Color color) {
-      final area = Rect.fromCenter(
-          center: Offset(x * w, h * .64), width: w * .96, height: h);
-      canvas.drawRect(
-          box,
-          Paint()
-            ..shader = RadialGradient(colors: [color, color.withOpacity(0)])
-                .createShader(area));
-    }
-
-    glow(.5, const Color(0x6626b8f3));
-    glow(
-        slide == VoiceSlide.edit ? .77 : .23,
-        slide == VoiceSlide.discard
-            ? const Color(0x66f99089)
-            : const Color(0x554ce2a7));
-    if (slide != VoiceSlide.listen) {
-      // Two curved, rounded targets on a common arc.
-      for (final choice in [VoiceSlide.discard, VoiceSlide.edit]) {
-        canvas.save();
-        if (choice == VoiceSlide.edit) {
-          canvas.translate(w, 0);
-          canvas.scale(-1, 1);
-        }
-        final selected = choice == slide;
-        final path = Path()
-          ..moveTo(-.04 * w, .63 * h)
-          ..quadraticBezierTo(.13 * w, .52 * h, .39 * w, .49 * h);
-        canvas.drawPath(
-            path,
-            Paint()
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = (selected ? .18 : .15) * h
-              ..strokeCap = StrokeCap.round
-              ..color = selected
-                  ? Colors.white
-                  : (dark ? Colors.white12 : Colors.white60));
-        canvas.restore();
-      }
-    }
-    final arc = Path()
-      ..moveTo(0, h * .8)
-      ..cubicTo(w * .19, h * .58, w * .81, h * .58, w, h * .8);
-    final floor = Path.from(arc)
-      ..lineTo(w, h)
-      ..lineTo(0, h)
-      ..close();
-    canvas.drawPath(
-        floor,
-        Paint()
-          ..shader = LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Color.lerp(base, Colors.white, dark ? .1 : .62)!,
-                base,
-                base
-              ],
-              stops: const [
-                0,
-                .44,
-                1
-              ]).createShader(floor.getBounds()));
-    final line = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1
-      ..color = dark ? Colors.white24 : Colors.white70;
-    canvas.drawPath(arc, line);
-    canvas.drawRRect(
-        RRect.fromRectAndRadius(box.deflate(.5), const Radius.circular(36)),
-        line);
-  }
-
-  @override
-  bool shouldRepaint(_VoiceBackground old) =>
-      slide != old.slide || dark != old.dark;
 }

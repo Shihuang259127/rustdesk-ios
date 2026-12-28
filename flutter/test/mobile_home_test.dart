@@ -121,6 +121,140 @@ class _KeyboardInput extends Fake implements InputModel {
 }
 
 void main() {
+  testWidgets('Dock settings hide voice, reorder, add a custom key and reset',
+      (t) async {
+    platformFFI.setBindingForTesting(_OutgoingClient());
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.reset);
+    final book = IosShortcuts();
+    book.save(
+        from: 'Windows',
+        platform: 'Windows',
+        name: 'Build',
+        chord: 'Ctrl + B',
+        pin: false,
+        zh: false);
+    await t.pumpWidget(MaterialApp(home: DockLayoutSettings(book: book)));
+    await t.pumpAndSettle();
+    expect(book.dock('Windows'), IosShortcuts.defaultDock);
+    await t.tap(find.descendant(
+        of: find.byKey(const ValueKey('@voice')),
+        matching: find.byTooltip('Remove')));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Hold to talk'), findsNothing);
+    final add = find.byTooltip('Add').first;
+    if (add.hitTestable().evaluate().isEmpty) await t.ensureVisible(add);
+    await t.pumpAndSettle();
+    await t.tap(add);
+    await t.pumpAndSettle();
+    final custom =
+        book.dock('Windows').firstWhere((id) => id.startsWith('custom-'));
+    expect(book.pins('Windows'), isNot(contains(custom)));
+    final handle = find.byType(ReorderableDragStartListener).first;
+    await t.ensureVisible(handle);
+    await t.pumpAndSettle();
+    await t.drag(handle, const Offset(0, 122));
+    await t.pumpAndSettle();
+    expect(book.dock('Windows').first, 'Enter');
+    final restored = IosShortcuts(book.encode());
+    expect(restored.dock('Windows'), book.dock('Windows'));
+    expect(restored.dock('Mac OS'), IosShortcuts.defaultDock);
+    restored.remove('Windows', custom);
+    expect(restored.dock('Windows'), isNot(contains(custom)));
+    restored.setDock('Windows', ['Tab', 'Tab']);
+    expect(restored.dock('Windows'), ['Tab', '@more']);
+    await t.tap(find.text('Reset'));
+    await t.pumpAndSettle();
+    expect(book.dock('Windows'), IosShortcuts.defaultDock);
+    expect(
+        dockItems(t.element(find.byType(DockLayoutSettings)), book, 'Windows',
+                keyboard: false, canSend: false, sas: false)
+            .keys,
+        ['@more']);
+  });
+
+  testWidgets(
+      'Dock microphone follows the first and last slots in both orientations',
+      (t) async {
+    var starts = 0, taps = 0;
+    for (final vertical in [false, true]) {
+      for (final index in [0, 2]) {
+        await t.pumpWidget(MaterialApp(
+            home: Scaffold(
+                body: SessionDock(
+                    vertical: vertical,
+                    microphoneIndex: index,
+                    autoHideSeconds: 0,
+                    microphone: VoiceHold(
+                        start: () => starts++,
+                        release: () {},
+                        cancel: () {},
+                        move: (_) {}),
+                    actions: [
+              (icon: Icons.keyboard, label: 'Keys', onTap: () => taps++),
+              (icon: Icons.more_horiz, label: 'More', onTap: () => taps++)
+            ]))));
+        await t.pumpAndSettle();
+        final mic = find.byTooltip('Hold to talk');
+        double axis(Finder f) =>
+            vertical ? t.getCenter(f).dy : t.getCenter(f).dx;
+        expect(
+            axis(mic),
+            index == 0
+                ? lessThan(axis(find.byTooltip('Keys')))
+                : greaterThan(axis(find.byTooltip('More'))));
+        await t.longPress(mic);
+        await t.tap(find.byTooltip('Keys'));
+        await t.tap(find.byTooltip('More'));
+      }
+    }
+    expect(starts, 4);
+    expect(taps, 8);
+  });
+
+  testWidgets('More restores scroll after a subpage or a settings overlay',
+      (tester) async {
+    platformFFI.setBindingForTesting(_OutgoingClient());
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(568, 320);
+    addTearDown(tester.view.reset);
+    final history = PageStorageBucket();
+    Widget menu() => MaterialApp(
+        home: Scaffold(
+            body: PageStorage(
+                bucket: history,
+                child: SessionMorePanel(
+                  onDisplay: () {},
+                  onMouse: () {},
+                  controls: const [Text('Lock PC')],
+                  tools: const [Text('Chat')],
+                  autoPip: true,
+                  onPip: () {},
+                  onHideToolbar: () {},
+                  onDisconnect: () {},
+                  onClose: () {},
+                ))));
+    await tester.pumpWidget(menu());
+    final tools = find.text('Session tools');
+    await tester.ensureVisible(tools);
+    await tester.pumpAndSettle();
+    double offset() =>
+        tester.state<ScrollableState>(find.byType(Scrollable)).position.pixels;
+    final saved = offset();
+    expect(saved, greaterThan(0));
+    await tester.tap(tools);
+    await tester.pumpAndSettle();
+    expect(offset(), 0);
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(offset(), saved);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(menu());
+    await tester.pumpAndSettle();
+    expect(offset(), saved);
+  });
+
   for (final automatic in [true, false]) {
     testWidgets('More offers manual PiP once with auto PiP $automatic',
         (tester) async {
@@ -203,6 +337,31 @@ void main() {
     expect(edits.skip(5), [(0, '输入')]);
   });
 
+  testWidgets('iOS IME buffer replacement does not replay dictated text',
+      (tester) async {
+    final edits = <(int, String)>[];
+    final editor = IosRemoteTextController((n, s) => edits.add((n, s)));
+    addTearDown(editor.dispose);
+    final marker = editor.text;
+    editor.text = marker + '没事就现在这样';
+    editor.text = '';
+    await tester.pump(const Duration(milliseconds: 25));
+    editor.text = '没事就现在这样吧';
+    editor.text = '';
+    editor.text = marker + '没事就现在这样吧';
+    editor.text = marker + '没事就现在这样吧好好';
+    expect(edits, [(0, '没事就现在这样'), (0, '吧'), (0, '好好')]);
+
+    editor.text = '';
+    editor.reset();
+    editor.text = marker + '没事就现在这样吧好好';
+    expect(edits.last, (0, '没事就现在这样吧好好'));
+    editor.text = '';
+    await tester.pump(const Duration(seconds: 1));
+    editor.text = marker + '没事就现在这样吧好好';
+    expect(edits.length, 5);
+  });
+
   test('iOS backspace and editor reset cannot replay a previous connection',
       () {
     final edits = <(int, String)>[];
@@ -258,6 +417,50 @@ void main() {
     expect(Chord.parse('Insert')!.key, 'VK_INSERT');
   });
 
+  testWidgets('layout settings preview edits both orientations locally',
+      (t) async {
+    platformFFI.setBindingForTesting(_OutgoingClient());
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.reset);
+    final book = IosShortcuts()..showOnDesktop('Windows', 'Esc', true);
+    await t.pumpWidget(MaterialApp(
+        home: CanvasLayoutSettings(
+            book: book,
+            platform: 'Windows',
+            sas: false,
+            showLock: true,
+            showFit: true)));
+    final esc = find.text('Esc');
+    Future<void> moveRight() async {
+      final area = t.getRect(find.byType(CanvasQuickButtons));
+      final gesture = await t.startGesture(t.getCenter(esc));
+      await t.pump(const Duration(milliseconds: 600));
+      await gesture.moveTo(area.centerRight - const Offset(24, 0));
+      await t.pump();
+      await gesture.up();
+      await t.pumpAndSettle();
+      expect(t.getCenter(esc).dx, greaterThan(area.center.dx));
+    }
+
+    await moveRight();
+    await t.tap(find.text('Landscape'));
+    await t.pumpAndSettle();
+    expect(t.getCenter(esc).dx,
+        lessThan(t.getCenter(find.byType(CanvasQuickButtons)).dx));
+    await moveRight();
+    for (final orientation in Orientation.values) {
+      expect(book.layout('Windows', orientation)['Esc']!.dx, 1);
+    }
+    await t.tap(find.text('Reset'));
+    await t.pumpAndSettle();
+    for (final orientation in Orientation.values) {
+      expect(book.layout('Windows', orientation), isEmpty);
+    }
+    expect(book.desktop('Windows'), {'Esc'});
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
       'manage from the keyboard, reorder and save a named local shortcut',
       (t) async {
@@ -269,18 +472,34 @@ void main() {
     await t.pumpWidget(MaterialApp(
         home: IosShortcutManager(book: book, platform: 'Windows', sas: false)));
     expect(find.text('Manage shortcuts'), findsOneWidget);
+    expect(book.desktop('Windows'), isEmpty);
+    await t.tap(find.byTooltip('Show on desktop').first);
+    await t.pumpAndSettle();
+    expect(book.desktop('Windows'), {'Esc'});
+    expect(book.desktop('Mac OS'), isEmpty);
+    await t.tap(find.byTooltip('Hide on desktop').first);
+    await t.pumpAndSettle();
+    expect(book.desktop('Windows'), isEmpty);
     await t.tap(find.byTooltip('Move up').at(1));
     await t.pumpAndSettle();
     expect(book.pins('Windows').first, 'Tab');
     await t.tap(find.text('Remove').first);
     await t.pumpAndSettle();
     expect(book.pins('Windows').contains('Tab'), isFalse);
+    await t.ensureVisible(find.byTooltip('Add to toolbar').first);
+    await t.pumpAndSettle();
     await t.tap(find.byTooltip('Add to toolbar').first);
     await t.pumpAndSettle();
     expect(book.pins('Windows').last, 'cut');
     await t.tap(find.text('New'));
     await t.pumpAndSettle();
     await t.enterText(find.byType(TextFormField), 'Save copy');
+    await t.ensureVisible(find.byType(CupertinoSwitch).last);
+    await t.pumpAndSettle();
+    await t.tap(find.byType(CupertinoSwitch).last);
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('Shift'));
+    await t.pumpAndSettle();
     await t.tap(find.text('Shift'));
     await t.pumpAndSettle();
     expect(find.text('Ctrl + Shift + S'), findsOneWidget);
@@ -290,6 +509,7 @@ void main() {
     final saved =
         stored.items(t.element(find.text('New')), 'Windows', sas: false).last;
     expect(saved.name, 'Save copy');
+    expect(stored.desktop('Windows'), {saved.id});
     expect(saved.chord, 'Ctrl + Shift + S');
     expect(stored.pins('Windows').last, saved.id);
     expect(stored.pins('Mac OS').contains(saved.id), isFalse);
@@ -304,7 +524,9 @@ void main() {
             zh: false),
         isNull);
     expect(stored.pins('Windows').last, saved.id);
+    expect(stored.desktop('Windows'), {saved.id});
     stored.remove('Windows', saved.id);
+    expect(stored.desktop('Windows'), isEmpty);
     expect(stored.pins('Windows').contains(saved.id), isFalse);
     expect(t.takeException(), isNull);
   });
@@ -762,6 +984,30 @@ void main() {
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(SessionActions(api.local[SessionActions.option]!).autoPip, isFalse);
+    final layoutTile = find.text('Dock layout');
+    await tester.ensureVisible(layoutTile);
+    await tester.pumpAndSettle();
+    await tester.tap(layoutTile);
+    await tester.pumpAndSettle();
+    expect(find.byType(DockLayoutSettings), findsOneWidget);
+    await tester.tap(find.descendant(
+        of: find.byKey(const ValueKey('@voice')),
+        matching: find.byTooltip('Remove')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect(IosShortcuts(api.local[IosShortcuts.option]!).dock('Windows'),
+        isNot(contains('@voice')));
+    await tester.tap(layoutTile);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SessionDock>(find.byType(SessionDock)).microphone,
+        isNull);
+    await tester.tap(find.text('Reset'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect(IosShortcuts(api.local[IosShortcuts.option]!).dock('Windows'),
+        IosShortcuts.defaultDock);
     await tester.ensureVisible(find.text('Hide after'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Hide after'));
@@ -800,6 +1046,8 @@ void main() {
     expect(updated.dockAutoHide, isFalse);
     expect(updated.dockSeconds, 15);
     expect(find.text('80%'), findsOneWidget);
+    await tester.dragFrom(const Offset(160, 300), const Offset(0, 210));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('P2P'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('P2P'));

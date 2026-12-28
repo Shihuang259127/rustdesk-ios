@@ -217,15 +217,12 @@ class _IosSessionKeyboardState extends State<IosSessionKeyboard> {
 
   void _execute(IosShortcut item) {
     if (!widget.canSend()) return;
-    if (item.id == 'sas') {
-      widget.onSecureAttention?.call();
-    } else if (item.group == 1) {
-      widget.input.inputKey(Chord.parse(item.chord)!.key);
-    } else if (item.group == 0 && !item.id.startsWith('term-')) {
-      widget.onPrompt('VK_${item.chord.split(' + ').last}');
-    } else {
-      widget.onChord(item.chord);
-    }
+    item.execute(
+      onKey: widget.input.inputKey,
+      onPrompt: widget.onPrompt,
+      onChord: widget.onChord,
+      onSecureAttention: widget.onSecureAttention,
+    );
   }
 
   Widget _row(List<Widget> items, {required double height}) => SizedBox(
