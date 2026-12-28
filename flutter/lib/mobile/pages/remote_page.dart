@@ -36,6 +36,7 @@ import '../widgets/ios_session_keyboard.dart';
 import '../widgets/ios_shortcut_manager.dart';
 import '../widgets/ios_shortcuts.dart';
 import '../widgets/ios_mouse_bar.dart';
+import 'package:flutter_hbb/mobile/ios_diagnostics.dart';
 import '../widgets/ios_remote_text.dart';
 
 final initText = '1' * 1024;
@@ -273,7 +274,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _voiceSlide = VoiceSlide.listen;
       _dictation = attempt;
     });
+    IosDiagnostics.current?.record(DiagnosticEvent.dictationStart);
     final result = await attempt.start();
+    IosDiagnostics.current?.record(DiagnosticEvent.dictationEnd, result.index);
     if (!mounted || _dictation != attempt) return;
     setState(() => _dictation = null);
     if (!valid()) return;
@@ -679,6 +682,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         _panel = null;
       }
     });
+    IosDiagnostics.current?.record(DiagnosticEvent.connect);
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
     gFFI.start(
       widget.id,
@@ -718,6 +722,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // side effect of registering callbacks (inside toolbarControls) is
       // what we want here.
       if (mounted) {
+        IosDiagnostics.current?.record(DiagnosticEvent.firstFrame);
         _ready = true;
         if (iosLayout) setState(() {});
         if (isIOS && _autoPip) {
@@ -758,6 +763,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _pipVideo.reset();
     }
     _ready = false;
+    IosDiagnostics.current?.record(DiagnosticEvent.exit);
     _connectionWorker?.dispose();
     if (iosLayout) gFFI.ffiModel.removeListener(_onInputPermissionChanged);
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
@@ -929,34 +935,63 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   IosRemoteTextController get _iosEditor =>
       _textController as IosRemoteTextController;
 
+  Future<void> _iosEditTail = Future<void>.value();
+
   void _sendIosEdit(int backspaces, String text) {
-    if (!_canSend ||
-        !_showEdit ||
-        _panel != KeyboardPanel.system ||
-        _editingAction ||
-        !_mobileFocusNode.hasPrimaryFocus ||
-        ModalRoute.of(context)?.isCurrent != true) return;
-    for (var i = 0; i < backspaces; ++i) {
-      inputModel.inputKey('VK_BACK');
-    }
-    if (text.isEmpty) return;
-    if (text == '\n' || text == '\r') {
-      inputModel.inputKey('VK_RETURN');
-    } else if (text == ' ') {
-      inputModel.inputKey('VK_SPACE');
-    } else if (text == '\t') {
-      inputModel.inputKey('VK_TAB');
-    } else if (text.length == 1 &&
-        text.codeUnitAt(0) < 128 &&
-        (inputModel.ctrl ||
-            inputModel.alt ||
-            inputModel.command ||
-            inputModel.shift)) {
-      inputModel.inputKey(text);
-    } else {
-      // Send even a single confirmed Chinese character as text, never a key code.
-      bind.sessionInputString(sessionId: sessionId, value: text);
-    }
+    final generation = _iosEditor.generation;
+    bool valid() =>
+        _canSend &&
+        _showEdit &&
+        _panel == KeyboardPanel.system &&
+        !_editingAction &&
+        _mobileFocusNode.hasPrimaryFocus &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        generation == _iosEditor.generation;
+    if (!valid()) return;
+
+    IosDiagnostics.current?.record(DiagnosticEvent.edit, backspaces, text.length);
+    final ctrl = inputModel.ctrl;
+    final alt = inputModel.alt;
+    final shift = inputModel.shift;
+    final command = inputModel.command;
+    final key = switch (text) {
+      '\n' || '\r' => 'VK_RETURN',
+      ' ' => 'VK_SPACE',
+      '\t' => 'VK_TAB',
+      _ when text.length == 1 &&
+          text.codeUnitAt(0) < 128 &&
+          (ctrl || alt || shift || command) => text,
+      _ => null,
+    };
+    Future<void> press(String name, {bool correcting = false}) =>
+        bind.sessionInputKey(
+            sessionId: sessionId,
+            name: name,
+            down: false,
+            press: true,
+            alt: !correcting && alt,
+            ctrl: !correcting && ctrl,
+            shift: !correcting && shift,
+            command: !correcting && command);
+
+    // The bridge dispatches each call asynchronously. Finish the deletion
+    // before inserting a revised transcript or processing the next edit.
+    _iosEditTail = _iosEditTail.then((_) async {
+      for (var i = 0; i < backspaces; i++) {
+        if (!valid()) return;
+        await press('VK_BACK', correcting: text.isNotEmpty || backspaces > 1);
+      }
+      if (!valid() || text.isEmpty) return;
+      if (key != null) {
+        await press(key);
+      } else {
+        await bind.sessionInputString(sessionId: sessionId, value: text);
+      }
+    }).catchError((Object error) {
+      IosDiagnostics.current?.record(DiagnosticEvent.editFailed);
+      if (valid()) _iosEditor.reset();
+      debugPrint('iOS remote edit failed: ${error.runtimeType}');
+    });
   }
 
   void _handleNonIOSSoftKeyboardInput(String newValue) {

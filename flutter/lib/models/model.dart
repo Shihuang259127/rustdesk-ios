@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
+import 'package:flutter_hbb/mobile/ios_diagnostics.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mcp/mcp_utils.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
@@ -337,6 +338,7 @@ class FfiModel with ChangeNotifier {
   // todo: why called by two position
   StreamEventHandler startEventListener(SessionID sessionId, String peerId) {
     return (evt) async {
+      IosDiagnostics.current?.session(evt);
       var name = evt['name'];
       if (name == 'msgbox') {
         if (mcpWindowActive.value) {
@@ -1135,6 +1137,7 @@ class FfiModel with ChangeNotifier {
     if (mcpWindowActive.value) {
       mcpPendingStatus = (state: 'connecting', message: null);
     }
+    IosDiagnostics.current?.record(DiagnosticEvent.retry, forceRelay ? 1 : 0);
     bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
     clearPermissions();
     dialogManager.dismissAll();

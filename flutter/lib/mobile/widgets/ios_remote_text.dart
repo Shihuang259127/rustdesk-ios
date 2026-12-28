@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
+import 'package:flutter_hbb/mobile/ios_diagnostics.dart';
 
 /// The hidden iOS editor holds only the text typed since the last focus change.
 /// Listen to editing values, because accepting a candidate can change just the
@@ -11,6 +12,8 @@ class IosRemoteTextController extends TextEditingController {
   static const _initial = TextEditingValue(
       text: _marker, selection: TextSelection.collapsed(offset: 1));
   final void Function(int backspaces, String insertion) onEdit;
+  int _generation = 0;
+  int get generation => _generation;
   String _sent = '';
   String _beforeClear = '';
   Timer? _replacementTimer;
@@ -22,6 +25,12 @@ class IosRemoteTextController extends TextEditingController {
   }
 
   void reset() {
+    IosDiagnostics.current?.record(DiagnosticEvent.editorReset);
+    _generation++;
+    _resetBuffer();
+  }
+
+  void _resetBuffer() {
     _forgetReplacement();
     _sent = '';
     _wasComposing = false;
@@ -48,6 +57,9 @@ class IosRemoteTextController extends TextEditingController {
     _hadMarker = editing.text.startsWith(_marker);
     _wasComposing =
         editing.isComposingRangeValid && !editing.composing.isCollapsed;
+    if (wasComposing != _wasComposing) {
+      IosDiagnostics.current?.record(DiagnosticEvent.composing, _wasComposing ? 1 : 0);
+    }
     final prefix = _wasComposing
         ? editing.text.substring(0, editing.composing.start)
         : editing.text;
@@ -61,20 +73,36 @@ class IosRemoteTextController extends TextEditingController {
       final backspace = !wasComposing &&
           (_sent.isEmpty || (!hadMarker && _sent.characters.length == 1));
       final previous = _sent;
-      reset();
+      _resetBuffer();
       // Some keyboards clear even the sentinel before restoring the entire
-      // dictation buffer. Only reuse an intact prefix during that short gap.
+      // dictation buffer. Keep the previous committed value briefly.
       if (!backspace && previous.isNotEmpty) {
         _beforeClear = previous;
         _replacementTimer =
-            Timer(const Duration(milliseconds: 250), _forgetReplacement);
+            Timer(const Duration(milliseconds: 750), _forgetReplacement);
       }
       if (backspace) onEdit(1, '');
       return;
     }
     if (_beforeClear.isNotEmpty && current.isNotEmpty) {
-      if (current.startsWith(_beforeClear)) _sent = _beforeClear;
+      // A partial marked replacement is not the final transcript.
+      if (_wasComposing) return;
+      final old = _beforeClear;
       _forgetReplacement();
+      IosDiagnostics.current?.record(DiagnosticEvent.repeat, old.length, current.length);
+      if (current.startsWith(old)) {
+        _sent = old;
+      } else {
+        // Only revise a short tail with a substantial unchanged context.
+        // Never backspace across a submitted line or a focus change.
+        final prefixLength = _commonPrefix(old, current);
+        final tail = old.substring(prefixLength);
+        if (old.substring(0, prefixLength).characters.length >= 6 &&
+            tail.characters.length <= 16 &&
+            !tail.contains(RegExp(r'[\r\n\t]'))) {
+          _sent = old;
+        }
+      }
     }
     if (_sent == current) return;
     if (current.startsWith(_sent)) {
@@ -84,7 +112,14 @@ class IosRemoteTextController extends TextEditingController {
       return;
     }
     // Diff in graphemes. UTF-16 offsets can split an emoji or send two deletes.
-    final before = _sent.characters.iterator;
+    final common = _commonPrefix(_sent, current);
+    final count = _sent.substring(common).characters.length;
+    _sent = current;
+    onEdit(count, current.substring(common));
+  }
+
+  static int _commonPrefix(String previous, String current) {
+    final before = previous.characters.iterator;
     final after = current.characters.iterator;
     var common = 0;
     while (before.moveNext() &&
@@ -92,8 +127,6 @@ class IosRemoteTextController extends TextEditingController {
         before.current == after.current) {
       common += before.current.length;
     }
-    final count = _sent.substring(common).characters.length;
-    _sent = current;
-    onEdit(count, current.substring(common));
+    return common;
   }
 }

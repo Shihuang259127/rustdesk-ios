@@ -362,6 +362,47 @@ void main() {
     expect(edits.length, 5);
   });
 
+  testWidgets('iOS voice revisions after clear only replace the changed tail',
+      (tester) async {
+    final edits = <(int, String)>[];
+    final editor = IosRemoteTextController((n, s) => edits.add((n, s)));
+    addTearDown(editor.dispose);
+    final marker = editor.text;
+    const head = '还有这个微信语音输入法的问题，怎么又出现这个';
+    editor.text = marker + head + '个个问题题';
+    final generation = editor.generation;
+    editor.text = '';
+    await tester.pump(const Duration(milliseconds: 450));
+    editor.value = TextEditingValue(
+        text: marker + head + '问题',
+        composing: TextRange(start: marker.length + head.length,
+            end: marker.length + head.length + 2));
+    expect(edits.length, 1);
+    editor.text = marker + head + '问题了';
+    expect(edits.last, (5, '问题了'));
+    expect(editor.generation, generation);
+    editor.text = '';
+    editor.text = head + '问题了';
+    expect(edits.length, 2);
+    editor.text = head + '问题了好好看看';
+    expect(edits.last, (0, '好好看看'));
+    editor.reset();
+    expect(editor.generation, isNot(generation));
+  });
+
+  testWidgets('iOS separate phrases after a clear do not erase earlier text',
+      (tester) async {
+    final edits = <(int, String)>[];
+    final editor = IosRemoteTextController((n, s) => edits.add((n, s)));
+    addTearDown(editor.dispose);
+    editor.text = '刚才看到的内容\n';
+    editor.text = '';
+    editor.text = '刚才看到的内容改了';
+    editor.text = '';
+    editor.text = '刚才还有个问题';
+    expect(edits, [(0, '刚才看到的内容\n'), (0, '刚才看到的内容改了'), (0, '刚才还有个问题')]);
+  });
+
   test('iOS backspace and editor reset cannot replay a previous connection',
       () {
     final edits = <(int, String)>[];
@@ -1080,6 +1121,12 @@ void main() {
     await tester.tap(find.text('About'));
     await tester.pumpAndSettle();
     expect(find.text('Privacy Statement'), findsOneWidget);
+    await tester.tap(find.text('诊断日志'));
+    await tester.pumpAndSettle();
+    expect(find.text('上传到腾讯云'), findsOneWidget);
+    expect(find.text('导出日志'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     expect(find.text('Build Date'), findsOneWidget);
     await tester.dragFrom(const Offset(345, 280), const Offset(-240, 0));
     await tester.pumpAndSettle();

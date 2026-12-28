@@ -1,5 +1,6 @@
 import AVKit
 import Flutter
+import Network
 import Speech
 import UIKit
 
@@ -124,6 +125,8 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   static let shared = MobileSession()
   private weak var host: FlutterViewController?
   private var channel: FlutterMethodChannel?
+  private var diagnostics: FlutterMethodChannel?
+  private var pathMonitor: NWPathMonitor?
   private var pipEvents: FlutterMethodChannel?
   private var preview: AVPictureInPictureController?
   private var videoView: DesktopVideoView?
@@ -143,7 +146,71 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   private var request: SFSpeechAudioBufferRecognitionRequest?
   private var attempt = 0
 
+  // Passive observation only. A path change must never restart a session.
+  private func attachDiagnostics(_ host: FlutterViewController) {
+    diagnostics?.setMethodCallHandler(nil)
+    diagnostics = FlutterMethodChannel(name: "rustdesk/diagnostics", binaryMessenger: host.binaryMessenger)
+    diagnostics?.setMethodCallHandler { [weak self, weak host] call, result in
+      guard let self = self, let host = host else {
+        result(FlutterError(code: "inactive", message: nil, details: nil))
+        return
+      }
+      switch call.method {
+      case "start":
+        self.pathMonitor?.cancel()
+        let monitor = NWPathMonitor()
+        self.pathMonitor = monitor
+        var last = ""
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+          guard let monitor = monitor, self?.pathMonitor === monitor else { return }
+          let name = path.status != .satisfied ? "offline" :
+            path.usesInterfaceType(.wifi) ? "wifi" :
+            path.usesInterfaceType(.cellular) ? "cellular" : "other"
+          if last != name {
+            last = name
+            self?.diagnostics?.invokeMethod(name, arguments: nil)
+          }
+        }
+        monitor.start(queue: .main)
+        let info = Bundle.main.infoDictionary
+        result(["ios": UIDevice.current.systemVersion,
+                "version": info?["CFBundleShortVersionString"] as? String ?? "0",
+                "impeller": info?["FLTEnableImpeller"] as? Bool ?? true] as [String: Any])
+      case "endpoint":
+        result(Bundle.main.object(forInfoDictionaryKey: "RustDeskDiagnosticsURL") as? String)
+      case "export":
+        guard let text = call.arguments as? String, text.utf8.count <= 49152,
+              host.presentedViewController == nil else {
+          result(FlutterError(code: "unavailable", message: nil, details: nil))
+          return
+        }
+        let url = FileManager.default.temporaryDirectory
+          .appendingPathComponent("rustdesk-diagnostics-\(UUID().uuidString).json")
+        do {
+          try Data(text.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+          let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+          sheet.popoverPresentationController?.sourceView = host.view
+          sheet.popoverPresentationController?.sourceRect = CGRect(
+            x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
+          sheet.completionWithItemsHandler = { _, _, _, error in
+            try? FileManager.default.removeItem(at: url)
+            if error != nil {
+              result(FlutterError(code: "share", message: nil, details: nil))
+            } else {
+              result(nil)
+            }
+          }
+          host.present(sheet, animated: true)
+        } catch {
+          result(FlutterError(code: "export", message: nil, details: nil))
+        }
+      default: result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
   func attach(to host: FlutterViewController) {
+    attachDiagnostics(host)
     if self.host !== host { closePreview() }
     self.host = host
     channel?.setMethodCallHandler(nil)
@@ -216,6 +283,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
 
   private func refreshFrame() {
     guard !session.isEmpty, !paused, !suppressAutoPip else { return }
+    diagnostics?.invokeMethod("pipRefresh", arguments: nil)
     pipEvents?.invokeMethod("pipRefresh", arguments: pipToken)
   }
 
@@ -285,6 +353,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   }
 
   private func startFailed() {
+    diagnostics?.invokeMethod("pipFailed", arguments: nil)
     cancelStart()
     paused = false
     DesktopFrames.shared.setMode(.inline)
@@ -320,11 +389,13 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   }
   func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
     guard preview === controller else { return }
+    diagnostics?.invokeMethod("pipStart", arguments: nil)
     cancelStart()
     refreshFrame()
   }
   func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
     guard preview === controller else { return }
+    diagnostics?.invokeMethod("pipStop", arguments: nil)
     cancelStart()
     paused = false
     // AVKit reports a stop for both dismissal and return to the app.
@@ -335,6 +406,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
     if hidden {
       suppressAutoPip = true
       controller.canStartPictureInPictureAutomaticallyFromInline = false
+      diagnostics?.invokeMethod("pipHidden", arguments: nil)
       pipEvents?.invokeMethod("pipHidden", arguments: pipToken)
     } else {
       refreshFrame()

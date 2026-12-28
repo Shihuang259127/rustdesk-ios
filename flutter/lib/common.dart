@@ -370,10 +370,10 @@ class MyTheme {
     }),
   );
 
-  // Use a named CJK fallback in both themes. Keep the system Latin font and
-  // avoid relying on changing implicit fallback choices across iOS keyboards.
+  // Use one named face for Chinese, Latin and digits, including after an IME
+  // switch. A fallback alone still leaves IDs and mixed text on the system face.
   static List<String>? get _iosChineseFonts {
-    if (!isIOS) return null;
+    if (isWeb || defaultTargetPlatform != TargetPlatform.iOS) return null;
     final locale = WidgetsBinding.instance.platformDispatcher.locale;
     if (locale.languageCode != 'zh') return null;
     if (locale.countryCode == 'HK' || locale.countryCode == 'MO') {
@@ -386,7 +386,8 @@ class MyTheme {
   }
 
   static ThemeData lightTheme = ThemeData(
-    fontFamilyFallback: _iosChineseFonts,
+    fontFamily: _iosChineseFonts?.first,
+    fontFamilyFallback: _iosChineseFonts?.sublist(1),
     // https://stackoverflow.com/questions/77537315/after-upgrading-to-flutter-3-16-the-app-bar-background-color-button-size-and
     useMaterial3: false,
     brightness: Brightness.light,
@@ -486,7 +487,8 @@ class MyTheme {
     ],
   );
   static ThemeData darkTheme = ThemeData(
-    fontFamilyFallback: _iosChineseFonts,
+    fontFamily: _iosChineseFonts?.first,
+    fontFamilyFallback: _iosChineseFonts?.sublist(1),
     useMaterial3: false,
     brightness: Brightness.dark,
     hoverColor: Color.fromARGB(255, 45, 46, 53),

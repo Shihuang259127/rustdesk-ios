@@ -25,6 +25,7 @@ import '../widgets/mobile_surface.dart';
 import '../widgets/ios_shortcut_manager.dart';
 import '../widgets/ios_shortcuts.dart';
 import '../widgets/session_actions.dart';
+import 'diagnostics_page.dart';
 import 'home_page.dart';
 import 'mobile_keyboard_shortcuts_page.dart';
 import 'scan_page.dart';
@@ -1089,6 +1090,14 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     final about = SettingsSection(
       title: iosLayout ? null : Text(translate("About")),
       tiles: [
+        if (iosLayout)
+          SettingsTile.navigation(
+            leading: _icon(Icons.monitor_heart_outlined),
+            title: const Text('诊断日志'),
+            trailing: const Icon(Icons.chevron_right, color: Colors.grey),
+            onPressed: (context) => Navigator.push(
+                context, _settingsRoute((_) => const DiagnosticsPage())),
+          ),
         SettingsTile(
             onPressed: (context) async {
               await launchUrl(Uri.parse(url));
