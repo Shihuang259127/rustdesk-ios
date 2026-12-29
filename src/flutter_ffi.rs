@@ -3284,7 +3284,7 @@ pub fn session_set_common(session_id: SessionID, key: String, value: String) {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
         #[cfg(target_os = "ios")]
         if let Some(expected) = key.strip_prefix("ios-os-login:") {
-            use hbb_common::message_proto::{Message, OSLogin};
+            use base::message_proto::{Message, OSLogin};
             // Keep the original transport pinned through enqueue. Never fall back
             // to typing into the active window or queue on a later connection.
             let round = s.connection_round_state.lock().unwrap();

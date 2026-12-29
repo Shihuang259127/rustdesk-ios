@@ -395,6 +395,7 @@ impl<T: InvokeUiSession> Session<T> {
         // persist it or change the peer's input permissions.
         #[cfg(target_os = "ios")]
         if matches!(name.as_str(), "ios-monitor-start" | "ios-monitor-stop") {
+            use base::message_proto::option_message::BoolOption;
             let enabled = name == "ios-monitor-start"
                 || self.get_toggle_option("show-remote-cursor".into())
                 || self.get_toggle_option("view-only".into());
