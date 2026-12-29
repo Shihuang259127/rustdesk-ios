@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'mobile_surface.dart';
+import 'ios_voice_panel.dart';
 
 enum QuickAction {
   voice('语音输入', Icons.mic),
@@ -36,6 +37,8 @@ class Chord {
     'end': 'VK_END',
     'insert': 'VK_INSERT',
     'pageup': 'VK_PRIOR',
+    'add': 'VK_ADD',
+    'subtract': 'VK_SUBTRACT',
     'pagedown': 'VK_NEXT'
   };
   static Chord? parse(String text) {
@@ -61,8 +64,10 @@ class SessionActions {
   final actions = [QuickAction.voice, QuickAction.lock, QuickAction.settings];
   final keys = ['Ctrl + C', 'Ctrl + V', 'Ctrl + S'];
   bool dock = false, autoPip = false;
-  bool liveDictation = true;
   static const dockDelays = [3, 5, 10, 15, 30];
+  int pointerSpeed = 100, scrollSpeed = 100;
+  bool naturalScroll = true;
+  bool editLocally = false;
   bool dockAutoHide = true;
   int dockSeconds = 5;
   int dockTransparency = SessionDock.defaultTransparency;
@@ -75,7 +80,13 @@ class SessionActions {
     try {
       final data = jsonDecode(raw);
       if (data is! Map) return;
+      int speed(Object? value) =>
+          value is int && value >= 25 && value <= 200 ? value : 100;
+      pointerSpeed = speed(data['pointerSpeed']);
+      scrollSpeed = speed(data['scrollSpeed']);
+      naturalScroll = data['naturalScroll'] != false;
       dock = data['dock'] == true;
+      editLocally = data['editLocally'] == true;
       dockAutoHide = data['dockAutoHide'] != false;
       final seconds = data['dockSeconds'];
       if (seconds is int && dockDelays.contains(seconds)) dockSeconds = seconds;
@@ -85,7 +96,6 @@ class SessionActions {
           transparency <= SessionDock.maxTransparency) {
         dockTransparency = transparency;
       }
-      liveDictation = data['liveDictation'] != false;
       autoPip = data.containsKey('auto') ? data['auto'] == true : iosLayout;
       for (var i = 0; i < 3; i++) {
         final v = data['a$i'];
@@ -104,8 +114,11 @@ class SessionActions {
   }
   String encode() => jsonEncode({
         'auto': autoPip,
-        if (!liveDictation) 'liveDictation': false,
         'dock': dock,
+        if (pointerSpeed != 100) 'pointerSpeed': pointerSpeed,
+        if (scrollSpeed != 100) 'scrollSpeed': scrollSpeed,
+        if (!naturalScroll) 'naturalScroll': false,
+        if (editLocally) 'editLocally': true,
         if (!dockAutoHide) 'dockAutoHide': false,
         if (dockSeconds != 5) 'dockSeconds': dockSeconds,
         if (dockTransparency != SessionDock.defaultTransparency)
@@ -256,17 +269,43 @@ Future<SessionActions?> editSessionActions(
 
 const remoteChannel = MethodChannel('rustdesk/mobile-session');
 
+class DraftSubmission {
+  const DraftSubmission(this.text, {required this.enter});
+
+  final String text;
+  final bool enter;
+
+  Future<void> deliver({
+    required bool Function() canSend,
+    required Future<void> Function(String) input,
+    required Future<void> Function() pressEnter,
+  }) async {
+    if (text.trim().isEmpty || !canSend()) return;
+    await input(text);
+    if (enter && canSend()) await pressEnter();
+  }
+}
+
 class DictationSheet extends StatefulWidget {
   final bool ios;
   final String? initialDraft;
-  const DictationSheet({super.key, required this.ios, this.initialDraft});
+  final bool focusKeyboard;
+  final TextEditingController? controller;
+  final Future<void> Function(DraftSubmission)? onSubmit;
+  const DictationSheet(
+      {super.key,
+      required this.ios,
+      this.initialDraft,
+      this.controller,
+      this.onSubmit,
+      this.focusKeyboard = false});
   @override
   State<DictationSheet> createState() => _DictationState();
 }
 
 class _DictationState extends State<DictationSheet>
     with WidgetsBindingObserver {
-  final draft = TextEditingController();
+  late final draft = widget.controller ?? TextEditingController();
   bool listening = false;
   bool _qwen = false;
   Timer? _finalizing;
@@ -338,7 +377,11 @@ class _DictationState extends State<DictationSheet>
     }
 
     setState(() {
-      _finalizing = Timer(_qwen ? const Duration(seconds: 45) : const Duration(milliseconds: 1500), interrupted);
+      _finalizing = Timer(
+          _qwen
+              ? const Duration(seconds: 45)
+              : const Duration(milliseconds: 1500),
+          interrupted);
     });
     try {
       if (await remoteChannel.invokeMethod<bool>('finishListening') != true) {
@@ -376,19 +419,42 @@ class _DictationState extends State<DictationSheet>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     stop(rebuild: false);
-    draft.dispose();
+    if (widget.controller == null) draft.dispose();
     super.dispose();
   }
 
-  void _sendDraft() {
-    if (!listening && draft.text.trim().isNotEmpty) {
-      Navigator.pop(context, draft.text);
+  bool _submitted = false;
+
+  bool get _canSubmit =>
+      !_submitted &&
+      !listening &&
+      draft.text.trim().isNotEmpty &&
+      (!widget.ios ||
+          !draft.value.isComposingRangeValid ||
+          draft.value.composing.isCollapsed);
+
+  Future<void> _sendDraft({bool enter = false}) async {
+    if (!_canSubmit || ModalRoute.of(context)?.isCurrent != true) return;
+    final submission = DraftSubmission(draft.text, enter: enter);
+    final submit = widget.onSubmit;
+    if (submit == null) {
+      _submitted = true;
+      Navigator.pop(context, submission);
+      return;
+    }
+    setState(() => _submitted = true);
+    try {
+      await submit(submission);
+    } finally {
+      if (mounted) setState(() => _submitted = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final inset = MediaQuery.viewInsetsOf(context).bottom;
+    // The embedded editor already sits above the system keyboard toolbar.
+    final inset =
+        widget.onSubmit == null ? MediaQuery.viewInsetsOf(context).bottom : 0.0;
     if (!widget.ios) {
       return SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(20, 16, 20, 24 + inset),
@@ -413,98 +479,94 @@ class _DictationState extends State<DictationSheet>
       );
     }
 
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final accent = dark ? const Color(0xff50dca4) : _green;
     return Padding(
       padding: EdgeInsets.only(bottom: inset),
-      child: SafeArea(
-        top: false,
-        minimum: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-        child: LayoutBuilder(builder: (context, box) {
-          final compact = box.maxHeight < 205 ||
-              MediaQuery.orientationOf(context) == Orientation.landscape;
-          return Container(
-            padding:
-                EdgeInsets.fromLTRB(12, compact ? 6 : 14, 12, compact ? 6 : 12),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(26),
-              border: Border.all(color: dark ? Colors.white12 : Colors.white70),
-              gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomRight,
-                  colors: dark
-                      ? const [
-                          Color(0xff24272c),
-                          Color(0xff203331),
-                          Color(0xff20292f)
-                        ]
-                      : const [
-                          Color(0xfff7f8fa),
-                          Color(0xffe4f6f0),
-                          Color(0xffe5f0f8)
-                        ]),
-              boxShadow: const [
-                BoxShadow(
-                    color: Color(0x18000000),
-                    blurRadius: 22,
-                    offset: Offset(0, 5))
-              ],
+      child: LayoutBuilder(builder: (context, box) {
+        final compact = box.maxHeight < 205;
+        final inline = widget.onSubmit != null &&
+            box.maxHeight < 110 &&
+            box.maxWidth >= 480;
+        final fade = inline
+            ? 6.0
+            : compact
+                ? 14.0
+                : 76.0;
+        return VoiceFade(
+          fade: fade,
+          child: SafeArea(
+            top: false,
+            minimum: EdgeInsets.fromLTRB(16, 0, 16, compact ? 4 : 12),
+            child: Center(
+              heightFactor: 1,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 680),
+                child: SingleChildScrollView(
+                  child: Flex(
+                    direction: inline ? Axis.horizontal : Axis.vertical,
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: inline
+                        ? CrossAxisAlignment.center
+                        : CrossAxisAlignment.stretch,
+                    children: [
+                      Flexible(
+                        flex: inline ? 1 : 0,
+                        fit: inline ? FlexFit.tight : FlexFit.loose,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: _draftField(context, compact, box.maxHeight),
+                        ),
+                      ),
+                      if (hint != null)
+                        Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            child: Text(hint!,
+                                style: const TextStyle(
+                                    fontSize: 13, color: Colors.white70))),
+                      SizedBox(height: compact ? 2 : 18),
+                      SizedBox(
+                        width: inline ? 212 : null,
+                        child: ListenableBuilder(
+                          listenable: draft,
+                          builder: (context, _) => _voiceActions(context),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
-            child: SingleChildScrollView(
-              child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 7),
-                      child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                              maxHeight: (box.maxHeight - (compact ? 66 : 88))
-                                  .clamp(28.0, double.infinity)),
-                          child: TextField(
-                            controller: draft,
-                            canRequestFocus: !listening,
-                            readOnly: listening,
-                            minLines: compact ? 1 : 2,
-                            maxLines: compact ? 2 : 5,
-                            cursorColor: accent,
-                            style: TextStyle(
-                                fontSize: 18,
-                                height: 1.45,
-                                color: iosInk(context)),
-                            decoration: InputDecoration.collapsed(
-                                hintText: listening ? '请说话…' : '输入或继续说话',
-                                hintStyle:
-                                    TextStyle(color: iosSecondary(context))),
-                          )),
-                    ),
-                    if (hint != null)
-                      Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 7, vertical: 4),
-                          child: Text(hint!,
-                              style: TextStyle(
-                                  fontSize: 13, color: iosSecondary(context)))),
-                    SizedBox(height: compact ? 4 : 12),
-                    ListenableBuilder(
-                      listenable: draft,
-                      builder: (context, _) => _voiceActions(context),
-                    ),
-                  ]),
-            ),
-          );
-        }),
-      ),
+          ),
+        );
+      }),
     );
   }
 
-  static const _green = Color(0xff07ae73);
+  Widget _draftField(BuildContext context, bool compact, double height) =>
+      TextField(
+        controller: draft,
+        autofocus: widget.focusKeyboard,
+        textInputAction: TextInputAction.newline,
+        canRequestFocus: !listening,
+        readOnly: listening || _submitted,
+        minLines: 1,
+        maxLines: compact
+            ? 1
+            : height < 310
+                ? 2
+                : 5,
+        cursorColor: Theme.of(context).colorScheme.primary,
+        keyboardAppearance: Brightness.dark,
+        style: voiceTextStyle.copyWith(fontSize: compact ? 18 : 21),
+        decoration: InputDecoration.collapsed(
+            hintText: listening ? '请说话…' : '用输入法说话，或在这里打字',
+            hintStyle: const TextStyle(color: Colors.white70)),
+      );
 
   Widget _voiceActions(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
+    final colors = Theme.of(context).colorScheme;
+    const ink = Colors.white;
     final busy = _finalizing != null;
-    final accent = dark ? const Color(0xff50dca4) : _green;
-    final fill = dark ? Colors.white12 : Colors.white.withOpacity(.87);
     final voiceButton = Listener(
       onPointerCancel: (_) => stop(),
       child: GestureDetector(
@@ -513,11 +575,9 @@ class _DictationState extends State<DictationSheet>
         onLongPressUp: finish,
         child: Container(
           height: 44,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration:
-              ShapeDecoration(color: fill, shape: const StadiumBorder()),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.graphic_eq_rounded, color: accent, size: 22),
+            Icon(Icons.graphic_eq_rounded, color: colors.primary, size: 22),
             const SizedBox(width: 6),
             Text(
                 busy
@@ -528,7 +588,7 @@ class _DictationState extends State<DictationSheet>
                             ? '按住说话'
                             : '按住补充',
                 style: TextStyle(
-                    color: iosInk(context),
+                    color: Colors.white,
                     fontSize: 15,
                     fontWeight: FontWeight.w500)),
           ]),
@@ -538,30 +598,46 @@ class _DictationState extends State<DictationSheet>
 
     return Row(children: [
       IconButton(
-          tooltip: '取消',
-          onPressed: () => Navigator.pop(context),
+          tooltip: widget.onSubmit == null ? '取消' : '清空草稿',
+          onPressed: _submitted
+              ? null
+              : widget.onSubmit == null
+                  ? () => Navigator.pop(context)
+                  : draft.clear,
           style: IconButton.styleFrom(
-              backgroundColor: fill,
+              backgroundColor: Colors.white12,
               minimumSize: const Size(44, 44),
               shape: const CircleBorder()),
-          icon: Icon(Icons.close_rounded,
-              size: 21, color: iosSecondary(context))),
+          icon: Icon(Icons.close_rounded, size: 21, color: ink)),
       const SizedBox(width: 8),
-      Flexible(
-          child: Align(
-              alignment: Alignment.centerLeft,
-              child: FittedBox(fit: BoxFit.scaleDown, child: voiceButton))),
+      if (widget.onSubmit != null) const Spacer(),
+      if (widget.onSubmit == null)
+        Flexible(
+            child: Align(
+                alignment: Alignment.centerLeft,
+                child: FittedBox(fit: BoxFit.scaleDown, child: voiceButton))),
       const SizedBox(width: 8),
+      TextButton(
+        onPressed: _canSubmit ? () => _sendDraft() : null,
+        style: TextButton.styleFrom(
+            foregroundColor: ink,
+            disabledForegroundColor: ink.withOpacity(.38),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            minimumSize: const Size(56, 44)),
+        child: const Text('仅输入'),
+      ),
+      const SizedBox(width: 4),
       Tooltip(
-          message: '发送到电脑',
+          message: '输入到电脑并按 Enter',
           child: FilledButton(
-              onPressed:
-                  listening || draft.text.trim().isEmpty ? null : _sendDraft,
+              onPressed: _canSubmit ? () => _sendDraft(enter: true) : null,
               style: FilledButton.styleFrom(
-                  backgroundColor: _green,
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size(86, 44),
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  backgroundColor: colors.primary,
+                  foregroundColor: colors.onPrimary,
+                  disabledBackgroundColor: ink.withOpacity(.12),
+                  disabledForegroundColor: ink.withOpacity(.38),
+                  minimumSize: const Size(70, 44),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
                   shape: const StadiumBorder()),
               child: const Text('发送',
                   style:

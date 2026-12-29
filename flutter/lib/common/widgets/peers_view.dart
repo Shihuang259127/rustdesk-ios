@@ -58,7 +58,13 @@ final peerSearchText = "".obs;
 /// for peer sort, global obs value
 RxString? _peerSort;
 RxString get peerSort {
-  _peerSort ??= bind.getLocalFlutterOption(k: kOptionPeerSorting).obs;
+  if (_peerSort == null) {
+    final saved = bind.getLocalFlutterOption(k: kOptionPeerSorting);
+    // Avoid notifying the previous iOS grid while building the next tab.
+    _peerSort = (iosLayout && !PeerSortType.values.contains(saved)
+        ? PeerSortType.remoteId
+        : saved).obs;
+  }
   return _peerSort!;
 }
 
@@ -264,25 +270,40 @@ class _PeersViewState extends State<_PeersView>
             // We should avoid too many rebuilds. Win10(Some machines) on Flutter 3.19.6.
             // Continuous rebuilds of `ListView.builder` will cause memory leak.
             // Simple demo can reproduce this issue.
-            final Widget child = Obx(() => stateGlobal.isPortrait.isTrue
+            final Widget child = Obx(() => (stateGlobal.isPortrait.isTrue ||
+                    iosLayout)
                 ? iosLayout
-                    ? LayoutBuilder(builder: (context, box) {
-                        final scale =
-                            MediaQuery.textScalerOf(context).scale(14) / 14;
-                        return GridView.builder(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          gridDelegate:
-                              SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: (box.maxWidth / (140 * scale))
-                                .floor()
-                                .clamp(1, 4),
-                            mainAxisExtent: 88 + 74 * scale,
-                            mainAxisSpacing: 10,
-                            crossAxisSpacing: 10,
-                          ),
-                          itemCount: peers.length,
-                          itemBuilder: (_, i) => buildOnePeer(peers[i], true),
-                        );
+                    ? Obx(() {
+                        final view = peerCardUiType.value;
+                        final tablet = iosTabletLandscape(context);
+                        final list = tablet && view == PeerUiType.list;
+                        final large = tablet && view == PeerUiType.grid;
+                        return LayoutBuilder(builder: (context, box) {
+                          final scale =
+                              MediaQuery.textScalerOf(context).scale(14) / 14;
+                          return GridView.builder(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            gridDelegate:
+                                SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: list
+                                  ? 1
+                                  : (box.maxWidth /
+                                          ((large ? 175 : 140) * scale))
+                                      .floor()
+                                      .clamp(1, tablet && !large ? 6 : 4),
+                              mainAxisExtent: (list
+                                      ? 18
+                                      : large
+                                          ? 116
+                                          : 88) +
+                                  74 * scale,
+                              mainAxisSpacing: large ? 16 : 10,
+                              crossAxisSpacing: large ? 16 : 10,
+                            ),
+                            itemCount: peers.length,
+                            itemBuilder: (_, i) => buildOnePeer(peers[i], true),
+                          );
+                        });
                       })
                     : ListView.builder(
                         itemCount: peers.length,

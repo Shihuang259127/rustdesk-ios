@@ -961,20 +961,23 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
           initialValue: prefs.autoPip,
           onToggle: (value) => saveSession((a) => a.autoPip = value),
         ),
+        SettingsTile.switchTile(
+          leading: _icon(Icons.edit_note_rounded),
+          title: Text(zh ? '本地编辑' : 'Edit on phone'),
+          description: Text(zh
+              ? '开启后，打字和长按听写都先在手机编辑。关闭后打字直输，听写松手后一次输入。'
+              : 'Review typing and dictation before sending. When off, type directly and submit dictation once on release.'),
+          initialValue: prefs.editLocally,
+          onToggle: (value) => saveSession((a) => a.editLocally = value),
+        ),
         SettingsTile.navigation(
           leading: _icon(Icons.graphic_eq_rounded),
           title: Text(zh ? '语音识别引擎' : 'Speech recognition'),
+          description: Text(zh
+              ? '长按麦克风在手机预览文字，松手后完成识别。'
+              : 'Hold the mic to preview speech on your phone. Release to finish recognition.'),
           onPressed: (ctx) => Navigator.push(
               ctx, _settingsRoute((_) => const SpeechSettingsPage())),
-        ),
-        SettingsTile.switchTile(
-          leading: _icon(Icons.mic_none_rounded),
-          title: Text(zh ? '实时听写' : 'Live dictation'),
-          description: Text(zh
-              ? '长按麦克风边说边输入，松手完成。关闭后，松手先编辑。'
-              : 'Hold to type as you speak. Turn off to review on release.'),
-          initialValue: prefs.liveDictation,
-          onToggle: (value) => saveSession((a) => a.liveDictation = value),
         ),
         SettingsTile.navigation(
           leading: _icon(Icons.view_week_outlined),
@@ -992,6 +995,66 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             if (after != before) {
               await bind.mainSetLocalOption(
                   key: IosShortcuts.option, value: after);
+            }
+          },
+        ),
+        SettingsTile.navigation(
+          leading: _icon(Icons.touch_app_outlined),
+          title: Text(zh ? 'Windows 遥控器' : 'Windows controller'),
+          onPressed: (ctx) async {
+            final draft = SessionActions(prefs.encode());
+            final saved = await showModalBottomSheet<bool>(
+              context: ctx,
+              isScrollControlled: true,
+              useSafeArea: true,
+              backgroundColor: iosCard(ctx),
+              builder: (sheet) => StatefulBuilder(builder: (context, update) {
+                Widget speed(String title, int value, ValueChanged<int> change) =>
+                    Column(children: [
+                      ListTile(title: Text(title), trailing: Text('$value%')),
+                      Slider(
+                        min: 25, max: 200, divisions: 7,
+                        value: value.toDouble(),
+                        activeColor: iosAccent(context),
+                        onChanged: (next) => update(() => change(next.round())),
+                      ),
+                    ]);
+                return SafeArea(child: SingleChildScrollView(child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ListTile(
+                      title: Text(zh ? '遥控器触控板' : 'Controller touchpad'),
+                      trailing: TextButton(
+                        onPressed: () => Navigator.pop(sheet, true),
+                        child: Text(zh ? '完成' : 'Done'),
+                      ),
+                    ),
+                    speed(zh ? '鼠标移动速度' : 'Pointer speed', draft.pointerSpeed,
+                        (v) => draft.pointerSpeed = v),
+                    speed(zh ? '滚动速度' : 'Scroll speed', draft.scrollSpeed,
+                        (v) => draft.scrollSpeed = v),
+                    SwitchListTile.adaptive(
+                      title: Text(zh ? '自然滚动' : 'Natural scrolling'),
+                      subtitle: Text(zh ? '页面内容跟随手指移动' : 'Move content with your fingers'),
+                      value: draft.naturalScroll,
+                      onChanged: (v) => update(() => draft.naturalScroll = v),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(zh
+                          ? '双击并拖动可选中文字或移动文件。双指轻点右键，滑动滚动，捏合缩放。三指上滑打开任务视图，下滑显示桌面，左右切换应用。四指左右切换虚拟桌面。'
+                          : 'Double-tap and drag to select. Two fingers to right-click, scroll or pinch. Swipe three fingers up for Task View, down for desktop or sideways for apps. Swipe four sideways for virtual desktops.'),
+                    ),
+                  ],
+                )));
+              }),
+            );
+            if (mounted && saved == true) {
+              await saveSession((a) {
+                a.pointerSpeed = draft.pointerSpeed;
+                a.scrollSpeed = draft.scrollSpeed;
+                a.naturalScroll = draft.naturalScroll;
+              });
             }
           },
         ),
@@ -1578,7 +1641,7 @@ Widget _settingsList(
       leadingIconsColor: iosInk(context),
       titleTextColor: iosSecondary(context),
       settingsTileTextColor: iosInk(context));
-  return SettingsList(
+  final list = SettingsList(
       platform: DevicePlatform.iOS,
       contentPadding: const EdgeInsets.only(bottom: 16),
       sections: [
@@ -1595,6 +1658,14 @@ Widget _settingsList(
       ],
       lightTheme: theme,
       darkTheme: theme);
+  return SafeArea(
+    top: false,
+    bottom: false,
+    child: Center(
+      child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760), child: list),
+    ),
+  );
 }
 
 void showLanguageSettings(
@@ -1795,7 +1866,10 @@ class __DisplayPageState extends State<_DisplayPage> {
         SettingsSection(
           title: Text(translate('Other Default Options')),
           tiles:
-              otherDefaultSettings().map((e) => otherRow(e.$1, e.$2)).toList(),
+              otherDefaultSettings()
+                  .where((e) => !iosLayout || e.$2 != kOptionViewOnly)
+                  .map((e) => otherRow(e.$1, e.$2))
+                  .toList(),
         ),
       ]),
     );

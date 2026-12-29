@@ -14,10 +14,10 @@ import '../../common.dart';
 import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../consts.dart';
-import '../../common/widgets/setting_widgets.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import 'home_page.dart';
+import 'settings_page.dart';
 import '../widgets/mobile_surface.dart';
 
 /// Connection page for connecting to a remote peer.
@@ -85,7 +85,64 @@ class _ConnectionPageState extends State<ConnectionPage> {
   @override
   Widget build(BuildContext context) {
     Provider.of<FfiModel>(context);
-    final scroll = CustomScrollView(
+    if (iosLayout) {
+      final size = MediaQuery.sizeOf(context);
+      final landscape = size.width > size.height;
+      final tablet = iosTabletLandscape(context);
+      final compact =
+          size.height < 500 || MediaQuery.viewInsetsOf(context).bottom > 0;
+      final minHeight = landscape ? 170.0 : (compact ? 270.0 : 380.0);
+      final field =
+          _buildRemoteIDTextField(landscape: landscape, tablet: tablet);
+      return LayoutBuilder(builder: (context, box) {
+        return Center(
+          child: ConstrainedBox(
+            constraints:
+                BoxConstraints(maxWidth: landscape ? double.infinity : 620),
+            child: SingleChildScrollView(
+              child: SizedBox(
+                height: box.maxHeight < minHeight ? minHeight : box.maxHeight,
+                child: tablet
+                    ? PeerTabPage.tablet(
+                        sidebarTitle: iosHomeTitle(),
+                        sidebarFooter: ListTile(
+                          minLeadingWidth: 24,
+                          horizontalTitleGap: 14,
+                          leading: Icon(Icons.settings_outlined,
+                              color: iosAccent(context)),
+                          title: Text(translate('Settings')),
+                          onTap: () => SettingsPage.open(context),
+                        ),
+                        connectionBar: field,
+                      )
+                    : Padding(
+                        padding: EdgeInsets.fromLTRB(landscape ? 14 : 20, 2,
+                            landscape ? 14 : 20, compact ? 6 : 12),
+                        child: Column(children: [
+                          field,
+                          Expanded(
+                              child: landscape
+                                  ? const PeerTabPage()
+                                  : Material(
+                                      color: iosCard(context),
+                                      borderRadius:
+                                          BorderRadius.circular(iosCardRadius),
+                                      clipBehavior: Clip.antiAlias,
+                                      child: const Padding(
+                                        padding:
+                                            EdgeInsets.fromLTRB(16, 10, 16, 0),
+                                        child: PeerTabPage(),
+                                      ),
+                                    )),
+                        ]),
+                      ),
+              ),
+            ),
+          ),
+        );
+      });
+    }
+    return CustomScrollView(
       slivers: [
         SliverList(
             delegate: SliverChildListDelegate([
@@ -93,28 +150,9 @@ class _ConnectionPageState extends State<ConnectionPage> {
             Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
           _buildRemoteIDTextField(),
         ])),
-        SliverFillRemaining(
-          hasScrollBody: true,
-          child: iosLayout
-              ? Material(
-                  color: iosCard(context),
-                  borderRadius: BorderRadius.circular(iosCardRadius),
-                  clipBehavior: Clip.antiAlias,
-                  child: const Padding(
-                      padding: EdgeInsets.fromLTRB(16, 10, 16, 0),
-                      child: PeerTabPage()))
-              : PeerTabPage(),
-        )
+        SliverFillRemaining(hasScrollBody: true, child: PeerTabPage()),
       ],
-    ).marginOnly(
-        top: 2,
-        left: iosLayout ? 20 : 10,
-        right: iosLayout ? 20 : 10,
-        bottom: iosLayout ? 12 : 0);
-    if (!iosLayout) return scroll;
-    return Center(
-        child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 620), child: scroll));
+    ).marginOnly(top: 2, left: 10, right: 10);
   }
 
   /// Callback for the connect button.
@@ -131,6 +169,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
         _allPeersLoader.getAllPeers();
       }
 
+      // Closing an iPad view menu can restore focus to an existing selection.
+      if (iosLayout && !_idEditingController.selection.isCollapsed) return;
       final textLength = _idEditingController.value.text.length;
       // Select all to facilitate removing text, just following the behavior of address input of chrome.
       _idEditingController.selection =
@@ -168,7 +208,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
 
   /// UI for the remote ID TextField.
   /// Search for a peer and connect to it if the id exists.
-  Widget _buildRemoteIDTextField() {
+  Widget _buildRemoteIDTextField(
+      {bool landscape = false, bool tablet = false}) {
     final field = RawAutocomplete<Peer>(
       optionsBuilder: (TextEditingValue textEditingValue) {
         // On iOS the device cards below the field already provide this list.
@@ -343,43 +384,16 @@ class _ConnectionPageState extends State<ConnectionPage> {
               title: Localizations.localeOf(context).languageCode == 'zh'
                   ? '远程桌面'
                   : translate('Control Remote Desktop'),
-              trailing: bind.isDisableSettings()
-                  ? null
-                  : Flexible(
-                      child: Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                          Flexible(
-                              child: Tooltip(
-                                  message: translate('Default'),
-                                  child: Text(
-                                      Localizations.localeOf(context)
-                                                  .languageCode ==
-                                              'zh'
-                                          ? '仅观看'
-                                          : translate('View Mode'),
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                          fontSize: 15,
-                                          color: iosSecondary(context),
-                                          fontWeight: FontWeight.w500)))),
-                          Switch.adaptive(
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                              value: getOtherDefaultSettingOption(
-                                      kOptionViewOnly) ==
-                                  'Y',
-                              onChanged:
-                                  isOtherDefaultSettingReadOnly(kOptionViewOnly)
-                                      ? null
-                                      : (v) async {
-                                          await setOtherDefaultSettingOption(
-                                              kOptionViewOnly,
-                                              v ? 'Y' : defaultOptionNo);
-                                          if (mounted) setState(() {});
-                                        })
-                        ])),
+              landscape: landscape,
+              scan:
+                  landscape && !bind.isDisableSettings() ? ScanButton() : null,
+              trailing: landscape && !tablet
+                  ? IconButton(
+                      tooltip: translate('Settings'),
+                      icon: const Icon(Icons.settings_outlined),
+                      onPressed: () => SettingsPage.open(context),
+                    )
+                  : null,
               field: field,
               clear: clear,
               connectLabel: translate('Connect'),
@@ -423,6 +437,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
               ),
             ),
           );
+    if (landscape) return w;
     final child = Column(children: [
       if (isWebDesktop)
         getConnectionPageTitle(context, true)

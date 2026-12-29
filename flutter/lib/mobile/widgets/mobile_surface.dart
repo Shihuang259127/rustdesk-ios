@@ -13,6 +13,14 @@ export 'ios_design.dart';
 bool get iosLayout =>
     isMobile && !isWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
+bool iosTabletLandscape(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return iosLayout &&
+      size.width > size.height &&
+      size.height >= 600 &&
+      size.width >= 850;
+}
+
 class ConnectionPanel extends StatelessWidget {
   const ConnectionPanel(
       {super.key,
@@ -21,10 +29,13 @@ class ConnectionPanel extends StatelessWidget {
       required this.clear,
       required this.connectLabel,
       required this.onConnect,
+      this.landscape = false,
+      this.scan,
       this.trailing});
   final String title, connectLabel;
   final Widget field, clear;
-  final Widget? trailing;
+  final Widget? trailing, scan;
+  final bool landscape;
   final VoidCallback? onConnect;
 
   @override
@@ -34,6 +45,71 @@ class ConnectionPanel extends StatelessWidget {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final narrow = MediaQuery.sizeOf(context).width < 375;
     final fieldRadius = BorderRadius.circular(iosControlRadius);
+    final height = landscape && compact ? 46.0 : iosControlHeight;
+    final controls = Row(children: [
+      Expanded(
+          child: Container(
+        height: height,
+        padding: EdgeInsetsDirectional.only(start: narrow ? 8 : 15),
+        decoration: BoxDecoration(
+            color: landscape ? iosCard(context) : iosField(context),
+            borderRadius: fieldRadius,
+            border: Border.all(color: iosSeparator(context), width: .75)),
+        child: Row(children: [
+          if (landscape && !compact) ...[
+            Icon(Icons.computer_rounded, color: iosSecondary(context)),
+            const SizedBox(width: 12),
+          ],
+          Expanded(child: field),
+          clear,
+          if (scan != null) scan!,
+        ]),
+      )),
+      const SizedBox(width: 10),
+      Tooltip(
+          message: connectLabel,
+          child: Opacity(
+            opacity: onConnect == null ? (dark ? .7 : .45) : 1,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                  gradient: dark ? null : iosConnectGradient,
+                  color: dark ? iosPrimary(context) : null,
+                  borderRadius: fieldRadius,
+                  boxShadow: dark
+                      ? null
+                      : const [
+                          BoxShadow(
+                              color: Color(0x243567c9),
+                              blurRadius: 8,
+                              offset: Offset(0, 2)),
+                        ]),
+              child: SizedBox(
+                width: narrow ? 74 : 96,
+                height: height,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      disabledForegroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(borderRadius: fieldRadius)),
+                  onPressed: onConnect,
+                  child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(connectLabel,
+                          maxLines: 1,
+                          style: const TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.bold))),
+                ),
+              ),
+            ),
+          )),
+      if (landscape && trailing != null) trailing!,
+    ]);
+    if (landscape) {
+      return Padding(
+        padding: EdgeInsets.symmetric(vertical: compact ? 4 : 14),
+        child: controls,
+      );
+    }
     return Padding(
       padding:
           EdgeInsets.only(top: compact ? 4 : 16, bottom: compact ? 10 : 20),
@@ -68,58 +144,7 @@ class ConnectionPanel extends StatelessWidget {
               ]),
               const SizedBox(height: 16),
             ],
-            Row(children: [
-              Expanded(
-                  child: Container(
-                height: iosControlHeight,
-                padding: EdgeInsetsDirectional.only(start: narrow ? 8 : 15),
-                decoration: BoxDecoration(
-                    color: iosField(context),
-                    borderRadius: fieldRadius,
-                    border:
-                        Border.all(color: iosSeparator(context), width: .75)),
-                child: Row(children: [Expanded(child: field), clear]),
-              )),
-              const SizedBox(width: 10),
-              Tooltip(
-                  message: connectLabel,
-                  child: Opacity(
-                    opacity: onConnect == null ? (dark ? .7 : .45) : 1,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                          gradient: dark ? null : iosConnectGradient,
-                          color: dark ? iosPrimary(context) : null,
-                          borderRadius: fieldRadius,
-                          boxShadow: dark
-                              ? null
-                              : const [
-                                  BoxShadow(
-                                      color: Color(0x243567c9),
-                                      blurRadius: 8,
-                                      offset: Offset(0, 2)),
-                                ]),
-                      child: SizedBox(
-                        width: narrow ? 74 : 96,
-                        height: iosControlHeight,
-                        child: TextButton(
-                          style: TextButton.styleFrom(
-                              foregroundColor: Colors.white,
-                              disabledForegroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: fieldRadius)),
-                          onPressed: onConnect,
-                          child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(connectLabel,
-                                  maxLines: 1,
-                                  style: const TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.bold))),
-                        ),
-                      ),
-                    ),
-                  )),
-            ]),
+            controls,
           ]),
         ),
       ),
@@ -559,27 +584,25 @@ class SessionViewer extends StatefulWidget {
   const SessionViewer(
       {super.key,
       required this.child,
-      required this.onExit,
-      this.onScroll,
-      this.onZoom});
+      required this.onExit});
   final Widget child;
   final VoidCallback onExit;
-  final ValueChanged<Offset>? onScroll;
-  final void Function(double, Offset, Offset)? onZoom;
 
   @override
   State<SessionViewer> createState() => _SessionViewerState();
 }
 
 class _SessionViewerState extends State<SessionViewer> {
+  final _transform = TransformationController();
+  bool _locked = false;
+  int _fitRevision = 0;
   bool _controls = false;
-  double _scale = 1;
-  bool _pinching = false;
   Timer? _hide;
 
   @override
   void dispose() {
     _hide?.cancel();
+    _transform.dispose();
     super.dispose();
   }
 
@@ -597,23 +620,26 @@ class _SessionViewerState extends State<SessionViewer> {
                 () => setState(() => _controls = false));
           }
         },
-        onScaleStart: (_) {
-          _scale = 1;
-          _pinching = false;
+        child: InteractiveViewer(
+          // Drop any running fling on lock or fit, retaining the local matrix.
+          key: ValueKey((_locked, _fitRevision)),
+          transformationController: _transform,
+          panEnabled: !_locked,
+          scaleEnabled: !_locked,
+          maxScale: 8,
+          child: IgnorePointer(child: widget.child),
+        ),
+      ),
+      CanvasQuickButtons(
+        label: _locked
+            ? (zh ? '解锁画面' : 'Unlock canvas')
+            : (zh ? '锁定画面' : 'Lock canvas'),
+        locked: _locked,
+        onLock: () => setState(() => _locked = !_locked),
+        onFit: () {
+          _transform.value = Matrix4.identity();
+          setState(() => _fitRevision++);
         },
-        onScaleUpdate: (d) {
-          if (d.pointerCount > 1) {
-            _pinching = true;
-            if (d.scale > 0) {
-              widget.onZoom?.call(
-                  d.scale / _scale, d.localFocalPoint, d.focalPointDelta);
-              _scale = d.scale;
-            }
-          } else if (!_pinching) {
-            widget.onScroll?.call(d.focalPointDelta);
-          }
-        },
-        child: IgnorePointer(child: widget.child),
       ),
       if (_controls)
         Positioned(
@@ -622,7 +648,7 @@ class _SessionViewerState extends State<SessionViewer> {
             child: FilledButton.icon(
               onPressed: widget.onExit,
               icon: const Icon(Icons.close, size: 18),
-              label: Text(zh ? '退出模式' : 'Exit mode'),
+              label: Text(zh ? '退出观看' : 'Exit watching'),
             )),
     ]);
   }
@@ -685,7 +711,7 @@ class SessionTouchpad extends StatelessWidget {
                       onPressed: onExit,
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
-                        child: Text(zh ? '返回画面' : 'Show desktop',
+                        child: Text(zh ? '操控模式' : 'Control mode',
                             style: TextStyle(color: iosAccent(context))),
                       ),
                     ),
@@ -789,6 +815,7 @@ class SessionDock extends StatefulWidget {
     this.backgroundTransparency = defaultTransparency,
     this.beforeTap,
     this.microphone,
+    this.collapsedMicrophone,
     this.microphoneIndex,
     this.listeningStatus,
     this.onHide,
@@ -801,7 +828,7 @@ class SessionDock extends StatefulWidget {
   final bool vertical, collapsed, atEnd, paused;
   final int autoHideSeconds;
   final int backgroundTransparency;
-  final VoiceHold? microphone;
+  final VoiceHold? microphone, collapsedMicrophone;
   final int? microphoneIndex;
   final String? listeningStatus;
   final VoidCallback? beforeTap, onShow;
@@ -906,7 +933,7 @@ class _SessionDockState extends State<SessionDock> {
     final point = box.globalToLocal(details.globalPosition);
     final size = box.size;
     final available = vertical ? size.height : size.width;
-    final length = collapsed ? _diameter : _extent(vertical, available);
+    final length = _extent(vertical, available);
     final center = (available - length) * _fraction + length / 2;
     _grab =
         vertical ? Offset(0, point.dy - center) : Offset(point.dx - center, 0);
@@ -934,7 +961,7 @@ class _SessionDockState extends State<SessionDock> {
         : distances.entries.reduce((a, b) => a.value <= b.value ? a : b).key;
     final side = edge == AxisDirection.left || edge == AxisDirection.right;
     final available = side ? size.height : size.width;
-    final length = collapsed ? _diameter : _extent(side, available);
+    final length = _extent(side, available);
     final center = side ? p.dy - _grab.dy : p.dx - _grab.dx;
     final fraction = available <= length
         ? .5
@@ -968,6 +995,7 @@ class _SessionDockState extends State<SessionDock> {
     final reduce = MediaQuery.disableAnimationsOf(context);
     final mic = widget.microphone;
     final target = collapsed ? 0.0 : 1.0;
+    final movable = !collapsed && widget.onPositionChanged != null;
     // Attach the gesture to the whole visible bar, including the microphone.
     // Transparent space left by the collapsed bar belongs to the canvas.
     return Listener(
@@ -979,16 +1007,14 @@ class _SessionDockState extends State<SessionDock> {
         onPointerCancel: _release,
         child: GestureDetector(
             onTap: collapsed ? widget.onShow : null,
-            onLongPressStart:
-                widget.onPositionChanged == null ? null : _beginMove,
-            onLongPressMoveUpdate:
-                widget.onPositionChanged == null ? null : _moveDock,
-            onLongPressCancel: widget.onPositionChanged == null
+            onLongPressStart: movable ? _beginMove : null,
+            onLongPressMoveUpdate: movable ? _moveDock : null,
+            onLongPressCancel: !movable
                 ? null
                 : () {
                     if (_drag != null) setState(() => _drag = null);
                   },
-            onLongPressEnd: widget.onPositionChanged == null
+            onLongPressEnd: !movable
                 ? null
                 : (_) {
                     final position = _drag;
@@ -1151,11 +1177,7 @@ class _SessionDockState extends State<SessionDock> {
                   height: _diameter,
                   child: Opacity(
                     opacity: (1 - open * 2).clamp(0.0, 1.0),
-                    child: Icon(Icons.home_rounded,
-                        size: 25,
-                        color: iosInk(context),
-                        shadows: _iconShadows(context),
-                        semanticLabel: show),
+                    child: _collapsedButton(context, show),
                   ),
                 ),
             ]),
@@ -1163,6 +1185,24 @@ class _SessionDockState extends State<SessionDock> {
         ),
       ),
     );
+  }
+
+  Widget _collapsedButton(BuildContext context, String show) {
+    final mic = widget.collapsedMicrophone;
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final icon = Icon(
+      mic == null ? Icons.home_rounded : Icons.mic_none_rounded,
+      size: 25,
+      color: mic != null && widget.listeningStatus != null
+          ? iosAccent(context)
+          : iosInk(context),
+      shadows: _iconShadows(context),
+      semanticLabel: mic == null
+          ? show
+          : (zh ? '轻点展开，按住说话' : 'Tap to expand, hold to dictate'),
+    );
+    if (mic == null || !collapsed) return icon;
+    return mic.wrap(icon);
   }
 
   Widget _buttons(BuildContext context) => Material(
@@ -1232,9 +1272,13 @@ class _SessionDockState extends State<SessionDock> {
       liveRegion: status != null,
       value: status,
       child: Tooltip(
-        message: Localizations.localeOf(context).languageCode == 'zh'
-            ? '按住说话'
-            : 'Hold to talk',
+        message: mic.onTap == null
+            ? (Localizations.localeOf(context).languageCode == 'zh'
+                ? '按住说话'
+                : 'Hold to talk')
+            : (Localizations.localeOf(context).languageCode == 'zh'
+                ? '轻点打开键盘，长按说话'
+                : 'Tap for keyboard, hold to dictate'),
         triggerMode: TooltipTriggerMode.manual,
         child: mic.wrap(DecoratedBox(
           decoration: BoxDecoration(
@@ -1459,8 +1503,10 @@ class SessionMorePanel extends StatefulWidget {
     this.onMouse,
     this.onController,
     this.unlock,
-    this.onBrowse,
-    this.onMonitor,
+    this.inputBlocked = false,
+    this.viewOnly = false,
+    this.onLeaveViewOnly,
+    this.onWatch,
     this.controller = false,
     required this.controls,
     required this.tools,
@@ -1472,7 +1518,9 @@ class SessionMorePanel extends StatefulWidget {
   });
 
   final Widget? mobileActions, unlock;
-  final VoidCallback? onDisplay, onMouse, onController, onBrowse, onMonitor;
+  final bool inputBlocked, viewOnly;
+  final VoidCallback? onLeaveViewOnly;
+  final VoidCallback? onDisplay, onMouse, onController, onWatch;
   final bool controller;
   final List<Widget> controls, tools;
   final bool autoPip;
@@ -1511,67 +1559,71 @@ class _SessionMorePanelState extends State<SessionMorePanel> {
       onBack: page == _MorePage.main
           ? null
           : () => setState(() => page = _MorePage.main),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        SessionGroup(children: [
-          if (page == _MorePage.controls)
-            ...widget.controls
-          else if (page == _MorePage.tools) ...[
-            ...widget.tools,
-            if (widget.autoPip) pip,
-          ] else ...[
-            if (widget.unlock != null) widget.unlock!,
-            if (widget.onDisplay != null)
+      footer: page == _MorePage.main
+          ? SessionGroup(children: [
               ListTile(
-                  leading: const Icon(Icons.desktop_windows_outlined),
-                  title: Text(translate('Display')),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: widget.onDisplay),
-            if (widget.onBrowse != null)
-              ListTile(
-                  leading: const Icon(Icons.chrome_reader_mode_outlined),
-                  title: Text(zh ? '浏览模式' : 'Browse mode'),
-                  onTap: widget.onBrowse),
-            if (widget.onMonitor != null)
-              ListTile(
-                  leading: const Icon(Icons.monitor_outlined),
-                  title: Text(zh ? '显示器模式' : 'Monitor mode'),
-                  onTap: widget.onMonitor),
-            if (widget.onController != null)
-              ListTile(
-                  leading: const Icon(Icons.touch_app_outlined),
-                  title: Text(widget.controller
-                      ? (zh ? '返回远程画面' : 'Show remote desktop')
-                      : (zh ? '遥控器模式' : 'Controller mode')),
-                  onTap: widget.onController),
-            if (widget.onMouse != null)
-              ListTile(
-                  leading: const Icon(Icons.mouse_outlined),
-                  title: Text(zh ? '鼠标与手势' : translate('Mouse mode')),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: widget.onMouse),
-            if (widget.mobileActions != null) widget.mobileActions!,
-            link(_MorePage.tools, Icons.work_outline_rounded),
-            if (widget.controls.isNotEmpty)
-              link(_MorePage.controls, Icons.settings_remote_outlined),
-            if (!widget.autoPip) pip,
+                  title: Text(translate('Disconnect'),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xffff948c)
+                              : const Color(0xffc3343f))),
+                  onTap: widget.onDisconnect),
+            ])
+          : null,
+      child: SessionGroup(children: [
+        if (page == _MorePage.controls)
+          ...widget.controls
+        else if (page == _MorePage.tools) ...[
+          ...widget.tools,
+          if (widget.autoPip) pip,
+          ListTile(
+              leading: const Icon(Icons.expand_more),
+              title: Text(translate('Hide Toolbar')),
+              onTap: widget.onHideToolbar),
+        ] else ...[
+          if (widget.inputBlocked)
             ListTile(
-                leading: const Icon(Icons.expand_more),
-                title: Text(translate('Hide Toolbar')),
-                onTap: widget.onHideToolbar),
-          ],
-        ]),
-        if (page == _MorePage.main)
-          SessionGroup(children: [
+              leading: const Icon(Icons.visibility_outlined),
+              title: Text(widget.onLeaveViewOnly != null
+                  ? (zh ? '切换到操控模式' : 'Switch to control mode')
+                  : widget.viewOnly
+                      ? (zh ? '当前仅可观看' : 'View only')
+                      : (zh ? '远端未授权键鼠控制' : 'Remote input unavailable')),
+              onTap: widget.onLeaveViewOnly,
+            ),
+          if (widget.unlock != null) widget.unlock!,
+          if (widget.onDisplay != null)
             ListTile(
-                title: Text(translate('Disconnect'),
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        color: Theme.of(context).brightness == Brightness.dark
-                            ? const Color(0xffff948c)
-                            : const Color(0xffc3343f))),
-                onTap: widget.onDisconnect),
-          ]),
+                leading: const Icon(Icons.desktop_windows_outlined),
+                title: Text(translate('Display')),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: widget.onDisplay),
+          if (widget.onWatch != null)
+            ListTile(
+                leading: const Icon(Icons.monitor_outlined),
+                title: Text(zh ? '观看模式' : 'Watch mode'),
+                onTap: widget.onWatch),
+          if (widget.onController != null)
+            ListTile(
+                leading: const Icon(Icons.touch_app_outlined),
+                title: Text(widget.controller
+                    ? (zh ? '操控模式' : 'Control mode')
+                    : (zh ? '遥控器模式' : 'Controller mode')),
+                onTap: widget.onController),
+          if (widget.onMouse != null)
+            ListTile(
+                leading: const Icon(Icons.mouse_outlined),
+                title: Text(zh ? '鼠标与手势' : translate('Mouse mode')),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: widget.onMouse),
+          if (widget.mobileActions != null) widget.mobileActions!,
+          link(_MorePage.tools, Icons.work_outline_rounded),
+          if (widget.controls.isNotEmpty)
+            link(_MorePage.controls, Icons.settings_remote_outlined),
+          if (!widget.autoPip) pip,
+        ],
       ]),
     );
   }
@@ -1584,6 +1636,7 @@ class SessionPanel extends CustomAlertDialog {
       required this.onClose,
       required Widget child,
       Widget? titleTrailing,
+      this.footer,
       this.onBack})
       : super(
           title: titleTrailing == null
@@ -1598,9 +1651,12 @@ class SessionPanel extends CustomAlertDialog {
         );
   final VoidCallback onClose;
   final VoidCallback? onBack;
+  final Widget? footer;
 
   @override
   Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final inset = size.width < 340 ? 8.0 : 14.0;
     var drag = 0.0;
     return FocusScope(
         autofocus: true,
@@ -1617,7 +1673,8 @@ class SessionPanel extends CustomAlertDialog {
             child: ConstrainedBox(
                 constraints: BoxConstraints(
                     maxWidth: 600,
-                    maxHeight: MediaQuery.sizeOf(context).height * .66),
+                    maxHeight: size.height *
+                        (footer != null && size.height < 500 ? .9 : .66)),
                 child: Theme(
                     data: Theme.of(context).copyWith(
                         colorScheme: Theme.of(context).colorScheme.copyWith(
@@ -1719,16 +1776,25 @@ class SessionPanel extends CustomAlertDialog {
                                     ]),
                                   ])),
                           Flexible(
-                              child: SafeArea(
-                                  top: false,
-                                  child: SingleChildScrollView(
-                                      padding:
-                                          MediaQuery.sizeOf(context).width < 340
-                                              ? const EdgeInsets.fromLTRB(
-                                                  8, 0, 8, 12)
-                                              : const EdgeInsets.fromLTRB(
-                                                  14, 0, 14, 12),
-                                      child: content)))
+                            child: SafeArea(
+                              top: false,
+                              bottom: footer == null,
+                              child: SingleChildScrollView(
+                                padding: EdgeInsets.fromLTRB(
+                                    inset, 0, inset, footer == null ? 12 : 0),
+                                child: content,
+                              ),
+                            ),
+                          ),
+                          if (footer != null)
+                            SafeArea(
+                              top: false,
+                              child: Padding(
+                                padding:
+                                    EdgeInsets.fromLTRB(inset, 8, inset, 0),
+                                child: footer,
+                              ),
+                            ),
                         ]))))));
   }
 }

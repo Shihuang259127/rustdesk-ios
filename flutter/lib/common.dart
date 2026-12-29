@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
@@ -382,7 +381,8 @@ class MyTheme {
     if (locale.scriptCode == 'Hant' || locale.countryCode == 'TW') {
       return const ['PingFang TC', 'PingFang SC'];
     }
-    return const ['PingFang SC', 'PingFang TC'];
+    // Keep Latin, digits and simplified Chinese on one bundled typeface.
+    return const ['NotoSansSC', 'PingFang SC', 'PingFang TC'];
   }
 
   static ThemeData lightTheme = ThemeData(

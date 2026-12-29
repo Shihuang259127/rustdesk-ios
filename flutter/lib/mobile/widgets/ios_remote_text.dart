@@ -40,6 +40,7 @@ class _IosRemoteEditorState extends EditableTextState with DeltaTextInputClient 
     if (!widget.focusNode.hasPrimaryFocus || deltas.isEmpty) return;
     final editor = widget.controller as IosRemoteTextController;
     var next = editor.value;
+    String? shortened;
     for (final delta in deltas) {
       // UIKit can queue an insertion before it receives our empty marker.
       // Never reapply an older editor's range to a new document.
@@ -47,10 +48,19 @@ class _IosRemoteEditorState extends EditableTextState with DeltaTextInputClient 
           !(delta.oldText.isEmpty && next.text == IosRemoteTextController._marker)) {
         return;
       }
+      if (delta is TextEditingDeltaReplacement &&
+          delta.replacedRange.end == next.text.length) {
+        shortened = next.text.substring(0, delta.replacedRange.start);
+      }
       next = delta.apply(next);
+      if (delta is TextEditingDeltaDeletion) shortened = next.text;
     }
-    // One platform batch may delete and reinsert an entire sentence. Publish
-    // only its net edit, so unchanged text never goes through the bridge twice.
+    // Keep the deletion evidence even when UIKit delivered the refill
+    // in the same batch. Do not send intermediate deletes to the peer.
+    if (shortened != null && shortened != next.text &&
+        next.text.startsWith(shortened)) {
+      editor._rememberDeletion(IosRemoteTextController._withoutMarker(shortened));
+    }
     editor._applyingDelta = true;
     try {
       super.updateEditingValue(next);
@@ -112,6 +122,22 @@ class IosRemoteTextController extends TextEditingController {
     super.dispose();
   }
 
+  static String _withoutMarker(String text) =>
+      text.startsWith(_marker) ? text.substring(1) : text;
+
+  void _rememberDeletion(String prefix) {
+    if (prefix == _sent || !_sent.startsWith(prefix)) return;
+    final removed = _sent.substring(prefix.length);
+    final draft = _draftPrefix == _sent ? removed + _deletedDraft : removed;
+    _forgetReplacement();
+    if (draft.length <= 256 && !draft.contains(RegExp(r'[\r\n\t]'))) {
+      _draftPrefix = prefix;
+      _deletedDraft = draft;
+      _replacementTimer =
+          Timer(const Duration(milliseconds: 750), _forgetReplacement);
+    }
+  }
+
   void _sync() {
     final editing = value;
     final wasComposing = _wasComposing;
@@ -126,19 +152,18 @@ class IosRemoteTextController extends TextEditingController {
     final prefix = _wasComposing
         ? editing.text.substring(0, editing.composing.start)
         : editing.text;
-    final current = prefix.startsWith(_marker) ? prefix.substring(1) : prefix;
-    if (_applyingDelta) {
-      _forgetReplacement();
-      if (_wasComposing && !current.startsWith(_sent)) return;
-      if (editing.text.isEmpty && _sent.isEmpty) {
+    final current = _withoutMarker(prefix);
+    if (_applyingDelta && editing.text.isEmpty) {
+      if (_sent.isEmpty) {
         _resetBuffer();
         if (!wasComposing && hadMarker) onEdit(1, '');
-        return;
+      } else {
+        _rememberDeletion('');
+        _publish('');
+        // Restore the backspace marker without losing a pending refill.
+        _hadMarker = true;
+        value = _initial;
       }
-      _publish(current);
-      // Keep offsets valid for characters already queued after Enter.
-      // _publish refuses to retract any submitted line.
-      if (editing.text.isEmpty) _resetBuffer();
       return;
     }
     // Snapshot-only clients cannot distinguish a buffer reset from a delete.
@@ -208,18 +233,9 @@ class IosRemoteTextController extends TextEditingController {
       }
     }
     if (_sent == current) return;
-    // A keyboard can delete the draft without removing the sentinel, then
-    // restore both the draft and the revised transcript in one edit or two.
+    // A keyboard can restore a deleted draft and append its revision.
     if (!_wasComposing && _sent.startsWith(current)) {
-      final removed = _sent.substring(current.length);
-      final draft = _draftPrefix == _sent ? removed + _deletedDraft : removed;
-      _forgetReplacement();
-      if (draft.length <= 64 && !draft.contains(RegExp(r'[\r\n\t]'))) {
-        _draftPrefix = current;
-        _deletedDraft = draft;
-        _replacementTimer =
-            Timer(const Duration(milliseconds: 750), _forgetReplacement);
-      }
+      _rememberDeletion(current);
     } else if (!_wasComposing && _deletedDraft.isNotEmpty) {
       final restored = _draftPrefix + _deletedDraft;
       // Some IMEs restore the old phrase in chunks before appending the

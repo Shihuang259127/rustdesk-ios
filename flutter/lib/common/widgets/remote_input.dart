@@ -233,6 +233,14 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    if (isIOS && !inputModel.isViewCamera &&
+        (inputModel.isViewOnly || !inputModel.keyboardPerm)) {
+      final zh = Localizations.localeOf(context).languageCode == 'zh';
+      showToast(inputModel.isViewOnly
+          ? (zh ? '当前仅可观看，请点 Dock 的「…」查看' : 'View only. Tap … for details.')
+          : (zh ? '远端未授权键鼠控制' : 'Remote input unavailable'));
+      return;
+    }
     if (handleTouch && ffiModel.touchMode && ffi.cursorModel.lastIsBlocked) {
       return;
     }

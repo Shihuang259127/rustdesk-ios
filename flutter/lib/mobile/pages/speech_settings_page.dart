@@ -189,7 +189,7 @@ class _SpeechSettingsPageState extends State<SpeechSettingsPage> {
                     groupValue: enabled,
                     title: Text(zh ? '千问 0.6B' : 'Qwen 0.6B'),
                     subtitle: Text(installed
-                        ? (zh ? '已下载 · 离线识别' : 'Downloaded · Offline')
+                        ? (zh ? '苹果实时预览 · 千问离线定稿' : 'Apple preview · Qwen offline final')
                         : 'Qwen3-ASR · 987 MB'),
                     onChanged: ready && installed
                         ? (_) => run(() => choose(true))
@@ -198,8 +198,8 @@ class _SpeechSettingsPageState extends State<SpeechSettingsPage> {
           const SizedBox(height: 14),
           Text(
               zh
-                  ? '仅用于 RustDesk 内置麦克风，不影响微信输入法。千问分段识别，松手后可能需要几秒完成。'
-                  : 'Only affects the RustDesk microphone. Qwen recognizes segments and may take a few seconds to finish.',
+                  ? '仅用于 RustDesk 内置麦克风，不影响微信输入法。选择千问后，苹果在本机实时预览，松手后由千问定稿，可能需要几秒。苹果听写不可用时仍可用千问，但没有实时预览。'
+                  : 'Only affects the RustDesk microphone. Qwen uses Apple on-device previews when available. Final recognition runs offline with Qwen and may take a few seconds after release.',
               style: TextStyle(color: iosSecondary(context), height: 1.5)),
           const SizedBox(height: 20),
           if (client != null) ...[

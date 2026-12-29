@@ -3282,6 +3282,39 @@ pub fn main_set_common(_key: String, _value: String) {
 
 pub fn session_set_common(session_id: SessionID, key: String, value: String) {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
+        #[cfg(target_os = "ios")]
+        if let Some(expected) = key.strip_prefix("ios-os-login:") {
+            use hbb_common::message_proto::{Message, OSLogin};
+            // Keep the original transport pinned through enqueue. Never fall back
+            // to typing into the active window or queue on a later connection.
+            let round = s.connection_round_state.lock().unwrap();
+            if !round.is_connected() || round.is_round_gt(1) || expected.is_empty()
+                || value.is_empty() || !*s.server_keyboard_enabled.read().unwrap()
+                || get_builtin_option(keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD) == "Y"
+            {
+                return;
+            }
+            let lc = s.lc.read().unwrap();
+            if lc.conn_type != ConnType::DEFAULT_CONN || lc.get_toggle_option("view-only")
+                || !lc.peer_info.as_ref().is_some_and(|pi| {
+                    pi.platform == crate::common::PLATFORM_WINDOWS
+                        && hbb_common::get_version_number(&pi.version)
+                            >= hbb_common::get_version_number("1.5.1")
+                })
+            {
+                return;
+            }
+            let mut identity = s.ui_handler.unlock_identity.write().unwrap();
+            if identity.as_deref() == Some(expected) {
+                *identity = None;
+                let mut msg = Message::new();
+                msg.set_os_login(OSLogin { password: value, ..Default::default() });
+                if let Some(tx) = s.sender.read().unwrap().as_ref() {
+                    let _ = tx.send(crate::client::Data::Message(msg));
+                }
+            }
+            return;
+        }
         if key == "continue-insecure-connection"
         {
             s.continue_insecure_connection(value == "Y");

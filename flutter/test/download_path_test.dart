@@ -210,7 +210,25 @@ void main() {
     addTearDown(() => temporary.delete(recursive: true));
     final outside = await Directory('${temporary.path}/outside').create();
     final downloads = await Directory('${temporary.path}/downloads').create();
-    await Link('${downloads.path}/docs').create(outside.path);
+    final link = Link('${downloads.path}/docs');
+    try {
+      await link.create(outside.path);
+    } on FileSystemException catch (error) {
+      if (!Platform.isWindows || error.osError?.errorCode != 1314) rethrow;
+      // Windows junctions exercise the same link check without symlink privileges.
+      final result = await Process.run('powershell.exe', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        r"New-Item -ItemType Junction -Path .\downloads\docs "
+            r"-Target (Resolve-Path .\outside).Path -ErrorAction Stop",
+      ], workingDirectory: temporary.path);
+      expect(result.exitCode, 0, reason: result.stderr.toString());
+    }
+    expect(await FileSystemEntity.type(link.path, followLinks: false),
+        FileSystemEntityType.link);
+    expect(await Directory(link.path).resolveSymbolicLinks(),
+        await outside.resolveSymbolicLinks());
     destination.directory.path = downloads.path;
     destination.options.isWindows = Platform.isWindows;
     fetcher.emptyDirectories = ['/remote/docs/empty'];

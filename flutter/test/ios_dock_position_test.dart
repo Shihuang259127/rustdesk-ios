@@ -4,6 +4,39 @@ import 'package:flutter_hbb/mobile/widgets/mobile_surface.dart';
 import 'package:flutter_hbb/mobile/widgets/ios_voice_panel.dart';
 
 void main() {
+  testWidgets('collapsed mic expands on tap and holds to speak without moving',
+      (t) async {
+    var starts = 0, releases = 0, moves = 0, expanded = 0, relocated = 0;
+    await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: SessionDock(
+      collapsed: true,
+      position: const DockPosition(AxisDirection.left, .25),
+      onPositionChanged: (_) => relocated++,
+      onShow: () => expanded++,
+      collapsedMicrophone: VoiceHold(
+        start: () => starts++,
+        move: (_) => moves++,
+        cancel: () {},
+        release: () => releases++,
+      ),
+      actions: [(icon: Icons.more_horiz, label: 'More', onTap: () {})],
+    ))));
+    final mic = find.byIcon(Icons.mic_none_rounded);
+    expect(find.byIcon(Icons.home_rounded), findsNothing);
+    final origin = t.getCenter(mic);
+    final finger = await t.startGesture(origin);
+    await t.pump(const Duration(milliseconds: 600));
+    await finger.moveBy(const Offset(110, 0));
+    await finger.up();
+    await t.pumpAndSettle();
+    expect([starts, releases, expanded, relocated], [1, 1, 0, 0]);
+    expect(moves, greaterThan(0));
+    expect(t.getCenter(mic), origin);
+    await t.tap(mic);
+    expect([expanded, starts], [1, 1]);
+  });
+
   test('voice slides inward from each relocated edge', () {
     VoiceSlide slide(AxisDirection edge, Offset delta, double x) =>
         VoiceSlide.fromDrag(
@@ -117,11 +150,11 @@ void main() {
     await t.pumpAndSettle();
     final home = find.byIcon(Icons.home_rounded);
     await move(home, const Offset(610, 599));
-    expect(saved?.edge, AxisDirection.down);
-    expect(t.getCenter(home).dx, closeTo(610, 2));
+    expect(saved?.edge, AxisDirection.up);
+    expect(t.getCenter(home).dy, lessThan(70));
     await t.tap(home);
     await t.pumpAndSettle();
-    expect(t.getCenter(key).dy, greaterThan(520));
+    expect(t.getCenter(key).dy, lessThan(70));
     await move(key, const Offset(798, 160));
     expect(saved?.edge, AxisDirection.right);
     expect(t.getCenter(key).dx, greaterThan(720));

@@ -37,13 +37,11 @@ void main() {
 
   Future<DictationResult> start(
       {bool review = false,
-      Future<void> Function(String)? send,
-      Future<void> Function()? backspace}) {
+      Future<void> Function(String)? send}) {
     voice = IosLiveDictation(
       canSend: () => allowed,
-      live: !review,
+      review: review,
       send: send ?? (text) async => sent.add(text),
-      backspace: backspace ?? () async => sent.add('<back>'),
       onChanged: () {},
     );
     addTearDown(voice.cancel);
@@ -53,6 +51,14 @@ void main() {
   tearDown(() {
     messenger.setMockMethodCallHandler(remoteChannel, null);
   });
+
+  Future<void> qwenFinished(String text, {bool error = false}) async {
+    await messenger.handlePlatformMessage(
+        remoteChannel.name,
+        const StandardMethodCodec().encodeMethodCall(MethodCall(
+            'liveFinished', {'id': id, 'text': text, 'error': error})),
+        (_) {});
+  }
 
   testWidgets('Qwen can finish after the Apple callback deadline', (t) async {
     final done = start();
@@ -64,14 +70,13 @@ void main() {
         (_) {});
     unawaited(voice.finish());
     await t.pump(const Duration(seconds: 3));
-    await event(text: '千问');
-    await event();
+    await qwenFinished('千问');
     await t.pump();
     expect(await done, DictationResult.sent);
     expect(sent, ['千问']);
   });
 
-  testWidgets('Qwen shows partial speech while held and replaces it on release',
+  testWidgets('Apple previews locally and only the Qwen final is sent',
       (t) async {
     final done = start();
     await t.pump();
@@ -85,17 +90,80 @@ void main() {
     await event(text: '实时转转');
     await t.pump();
     expect(find.text('实时转转'), findsOneWidget);
-    expect(sent, ['实时转转']);
+    expect(sent, isEmpty);
     await event(text: '实时转写');
     await t.pump();
     expect(find.text('实时转写'), findsOneWidget);
-    expect(sent, ['实时转转', '<back>', '写']);
+    expect(sent, isEmpty);
     await t.pumpWidget(const SizedBox.shrink());
-    voice.finish();
-    await event(text: '实时转写');
+    unawaited(voice.finish());
+    await qwenFinished('实时转写。');
+    await event(text: '迟到的预览');
+    await qwenFinished('重复回调');
+    expect(await done, DictationResult.sent);
+    expect(sent, ['实时转写。']);
+  });
+
+  for (final scenario in ['empty', 'error', 'timeout', 'discard', 'edit']) {
+    testWidgets('Qwen $scenario never sends the Apple preview', (t) async {
+      final done = start();
+      await t.pump();
+      await messenger.handlePlatformMessage(
+          remoteChannel.name,
+          const StandardMethodCodec().encodeMethodCall(
+              MethodCall('qwenStarted', {'id': id})),
+          (_) {});
+      await event(text: '苹果草稿');
+      unawaited(voice.finish(
+          edit: scenario == 'edit', discard: scenario == 'discard'));
+      if (scenario == 'timeout') {
+        await t.pump(const Duration(seconds: 46));
+      }
+      await qwenFinished(scenario == 'empty' ? ' ' : '千问定稿',
+          error: scenario == 'error');
+      expect(sent, isEmpty);
+      if (scenario == 'edit') {
+        expect(await done, DictationResult.draft);
+        expect(voice.draft, '千问定稿');
+      } else if (scenario == 'discard') {
+        expect(await done, DictationResult.discarded);
+      } else {
+        expect(await done, DictationResult.failed);
+      }
+    });
+  }
+
+  testWidgets('Dock tap opens input and holding only sends the final text on release', (t) async {
+    var taps = 0;
+    voice = IosLiveDictation(
+        review: false, canSend: () => true, onChanged: () {},
+        send: (text) async => sent.add(text));
+    addTearDown(voice.cancel);
+    late Future<DictationResult> done;
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: SessionDock(
+      autoHideSeconds: 0,
+      actions: [(icon: Icons.keyboard, label: 'Key', onTap: () {})],
+      microphone: VoiceHold(onTap: () => taps++, start: () => done = voice.start(),
+        release: () => voice.finish(), move: (_) {}, cancel: voice.cancel),
+    ))));
+    final mic = find.byIcon(Icons.mic_none_rounded);
+    await t.tap(mic);
+    await t.pumpAndSettle();
+    expect(taps, 1);
+    final press = await t.startGesture(t.getCenter(mic));
+    await t.pump(const Duration(milliseconds: 600));
+    await t.pump();
+    await event(text: '你好好');
+    await t.pump();
+    expect(sent, isEmpty);
+    await press.up();
+    await t.pump();
+    await event(text: '你好。');
     await event();
     expect(await done, DictationResult.sent);
-    expect(sent.length, 3);
+    expect(sent, ['你好。']);
+    expect(taps, 1);
+    await t.pumpAndSettle();
   });
 
   testWidgets('a held draft keeps revisions private until the final result',
@@ -491,17 +559,16 @@ void main() {
     expect(taps, 0);
   });
 
-  test('existing preferences default to live input and preserve opt-out', () {
+  test('legacy live preferences do not override local review or Dock settings', () {
     final prefs = SessionActions('{"auto":true,"k0":"Ctrl + S"}');
-    expect(prefs.liveDictation, isTrue);
+    expect(SessionActions('{"liveDictation":true}').encode(),
+        isNot(contains('liveDictation')));
     expect(prefs.dockAutoHide, isTrue);
     expect(prefs.dockSeconds, 5);
     expect(SessionActions('{"dockSeconds":-2}').dockSeconds, 5);
     prefs.dockAutoHide = false;
     prefs.dockSeconds = 15;
-    prefs.liveDictation = false;
     final saved = SessionActions(prefs.encode());
-    expect(saved.liveDictation, isFalse);
     expect(saved.dockAutoHide, isFalse);
     expect(saved.dockSeconds, 15);
     expect(saved.autoPip, isTrue);
@@ -509,13 +576,13 @@ void main() {
   });
 
   testWidgets(
-      'hold streams the first partial and release finishes without Enter',
+      'hold previews locally and release sends one phrase without Enter',
       (t) async {
     final done = start();
     await t.pump();
     await event(text: '我想');
     await t.pump();
-    expect(sent, ['我想']);
+    expect(sent, isEmpty);
     await event(text: '我想去北京');
     await t.pump();
     await event(text: '我想去北京');
@@ -523,63 +590,52 @@ void main() {
     await event(text: '我想去北海\n看看');
     await event();
     expect(await done, DictationResult.sent);
-    expect(sent, ['我想', '去北京', '<back>', '海 看看']);
+    expect(sent, ['我想去北海 看看']);
     expect(calls, ['listen', 'finishListening', 'stopListening']);
   });
 
-  testWidgets('edit removes only this hold, keeping the final words locally',
+  testWidgets('edit keeps the final words locally without remote writes',
       (t) async {
     final done = start();
     await t.pump();
     await event(text: '你好👨‍👧');
     await t.pump();
-    expect(sent, ['你好👨‍👧']);
+    expect(sent, isEmpty);
     voice.finish(edit: true);
     await event(text: '你好，明天见。');
     await event();
     expect(await done, DictationResult.draft);
     expect(voice.draft, '你好，明天见。');
-    expect(sent, ['你好👨‍👧', '<back>', '<back>', '<back>']);
+    expect(sent, isEmpty);
   });
 
-  testWidgets('discard drains an in-flight insert and skips queued words',
+  testWidgets('discard skips all remote writes even on repeated release',
       (t) async {
-    final first = Completer<void>();
-    final done = start(send: (text) async {
-      sent.add(text);
-      await first.future;
-    });
-    await t.pump();
-    await event(text: '去');
+    final done = start();
     await t.pump();
     await event(text: '去北京');
     voice.finish(discard: true);
     voice.finish();
-    await t.pump();
-    expect(sent, ['去']);
-    expect(calls, ['listen', 'stopListening']);
-    first.complete();
+    await event();
     expect(await done, DictationResult.discarded);
-    expect(sent, ['去', '<back>']);
+    expect(calls, ['listen', 'stopListening']);
+    expect(sent, isEmpty);
     expect(voice.draft, isEmpty);
   });
 
-  testWidgets('permission loss during discard stops the remaining keys',
+  testWidgets('permission loss between release and final text cancels submission',
       (t) async {
-    final done = start(backspace: () async {
-      sent.add('<back>');
-      allowed = false;
-    });
+    final done = start();
     await t.pump();
     await event(text: '临时文字');
-    await t.pump();
+    voice.finish();
+    allowed = false;
     await event();
-    voice.finish(discard: true);
     expect(await done, DictationResult.cancelled);
-    expect(sent, ['临时文字', '<back>']);
+    expect(sent, isEmpty);
   });
 
-  testWidgets('finish waits for an outstanding insert before correcting it',
+  testWidgets('duplicate finishes cannot repeat a pending final insert',
       (t) async {
     final first = Completer<void>();
     final done = start(send: (text) async {
@@ -595,11 +651,13 @@ void main() {
     await event(text: 'hi 👨‍👧!');
     await event();
     await t.pump();
-    expect(sent, ['hi 👨']);
+    expect(sent, ['hi 👨‍👧!']);
+    voice.finish();
+    await event();
     first.complete();
     expect(await stopped, DictationResult.sent);
     expect(await done, DictationResult.sent);
-    expect(sent, ['hi 👨', '<back>', '👨‍👧!']);
+    expect(sent, ['hi 👨‍👧!']);
     expect(calls, ['listen', 'finishListening', 'stopListening']);
   });
 
@@ -639,10 +697,10 @@ void main() {
     voice.finish();
     await event();
     expect(await second, DictationResult.sent);
-    expect(sent, ['上一段话', '新会话']);
+    expect(sent, ['新会话']);
   });
 
-  testWidgets('a send error stops the queue and blocks a pending Enter',
+  testWidgets('a failed final write is not retried',
       (t) async {
     final done = start(send: (text) async {
       sent.add(text);
@@ -650,12 +708,14 @@ void main() {
     });
     await t.pump();
     await event(text: '第一段第二');
+    voice.finish();
+    await event();
     await t.pump();
     expect(await done, DictationResult.failed);
     expect(sent, ['第一段第二']);
   });
 
-  testWidgets('a late Mandarin revision replaces only the changed suffix',
+  testWidgets('silence and revisions wait for release before sending',
       (t) async {
     final done = start();
     await t.pump();
@@ -665,9 +725,10 @@ void main() {
     await t.pump();
     await event();
     expect(voice.ended, isTrue);
+    expect(sent, isEmpty);
     voice.finish();
     expect(await done, DictationResult.sent);
-    expect(sent, ['请现在', '<back>', '<back>', '先在这里']);
+    expect(sent, ['请先在这里']);
   });
 
   testWidgets('permission loss drops pending text and stale callbacks',
@@ -697,7 +758,7 @@ void main() {
     await event();
     await t.pump(const Duration(seconds: 2));
     expect(await done, DictationResult.cancelled);
-    expect(sent, ['已经输入']);
+    expect(sent, isEmpty);
   });
 
   testWidgets('an interrupted recognizer does not invent a rollback',
@@ -708,7 +769,7 @@ void main() {
     await event(error: true);
     voice.finish();
     expect(await done, DictationResult.failed);
-    expect(sent, ['未完成']);
+    expect(sent, isEmpty);
   });
 
   testWidgets('missing final event cannot keep the microphone running',
@@ -719,7 +780,7 @@ void main() {
     voice.finish();
     await t.pump(const Duration(seconds: 2));
     expect(await done, DictationResult.failed);
-    expect(sent, ['到这里']);
+    expect(sent, isEmpty);
     expect(calls.last, 'stopListening');
   });
 }

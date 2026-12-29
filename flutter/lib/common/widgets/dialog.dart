@@ -1466,7 +1466,9 @@ showSetOSPassword(
   osPassword ??=
       await bind.sessionGetOption(sessionId: sessionId, arg: 'os-password') ??
           '';
-  var autoLogin =
+  final biometric = isIOS &&
+      await bind.sessionGetOption(sessionId: sessionId, arg: 'ios-biometric-unlock') == 'Y';
+  var autoLogin = !biometric &&
       await bind.sessionGetOption(sessionId: sessionId, arg: 'auto-login') !=
           '';
   controller.text = osPassword;
@@ -1502,19 +1504,20 @@ showSetOSPassword(
         mainAxisSize: MainAxisSize.min,
         children: [
           PasswordWidget(controller: controller),
-          CheckboxListTile(
-            contentPadding: const EdgeInsets.all(0),
-            dense: true,
-            controlAffinity: ListTileControlAffinity.leading,
-            title: Text(
-              translate('Auto Login'),
+          if (!biometric)
+            CheckboxListTile(
+              contentPadding: const EdgeInsets.all(0),
+              dense: true,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: Text(
+                translate('Auto Login'),
+              ),
+              value: autoLogin,
+              onChanged: (v) {
+                if (v == null) return;
+                setState(() => autoLogin = v);
+              },
             ),
-            value: autoLogin,
-            onChanged: (v) {
-              if (v == null) return;
-              setState(() => autoLogin = v);
-            },
-          ),
         ],
       ),
       actions: [

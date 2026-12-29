@@ -252,6 +252,8 @@ enum RenderType {
 
 #[derive(Clone)]
 pub struct FlutterHandler {
+    #[cfg(target_os = "ios")]
+    pub(crate) unlock_identity: Arc<RwLock<Option<String>>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) mcp: Arc<crate::flutter_mcp::ConnectionInput>,
     // ui session id -> display handler data
@@ -266,6 +268,8 @@ impl Default for FlutterHandler {
         Self {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             mcp: Default::default(),
+            #[cfg(target_os = "ios")]
+            unlock_identity: Default::default(),
             session_handlers: Default::default(),
             display_rgbas: Default::default(),
             peer_info: Default::default(),
@@ -744,6 +748,10 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str) {
+        #[cfg(target_os = "ios")]
+        {
+            *self.unlock_identity.write().unwrap() = is_secured.then(String::new);
+        }
         // Recorded while the MCP server is off as well, so that the record is current once the
         // server is on. Without it only the session's window would refuse an unverified peer.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -760,6 +768,10 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     fn set_fingerprint(&self, fingerprint: String) {
+        #[cfg(target_os = "ios")]
+        if let Some(identity) = self.unlock_identity.write().unwrap().as_mut() {
+            *identity = fingerprint.clone();
+        }
         self.push_event("fingerprint", &[("fingerprint", &fingerprint)], &[]);
     }
 

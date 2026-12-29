@@ -2973,6 +2973,12 @@ impl LoginConfigHandler {
         let config = self.load_config();
         self.remember = !config.password.is_empty();
         self.config = config;
+        // iOS viewing is scoped to this session. Ignore stale per-peer defaults,
+        // but keep administrator-enforced viewing restrictions.
+        #[cfg(target_os = "ios")]
+        if !crate::ui_interface::is_option_fixed("view_only") {
+            self.config.view_only.v = false;
+        }
 
         let conn_token = conn_token
             .map(|x| serde_json::from_str::<ConnToken>(&x).ok())
@@ -3048,6 +3054,10 @@ impl LoginConfigHandler {
     /// Check if the client should auto login.
     /// Return password if the client should auto login, otherwise return empty string.
     pub fn should_auto_login(&self) -> String {
+        #[cfg(target_os = "ios")]
+        if self.get_option("ios-biometric-unlock") == "Y" {
+            return String::new();
+        }
         if get_builtin_option(keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD) == "Y" {
             return String::new();
         }
@@ -3074,7 +3084,13 @@ impl LoginConfigHandler {
     /// * `config` - [`PeerConfig`] to save.
     pub fn save_config(&mut self, config: PeerConfig) {
         config.store(&self.id);
+        #[cfg(target_os = "ios")]
+        let watching = self.config.view_only.v;
         self.config = config;
+        #[cfg(target_os = "ios")]
+        {
+            self.config.view_only.v = watching;
+        }
     }
 
     /// Set an option for handler's [`PeerConfig`].
@@ -3219,6 +3235,21 @@ impl LoginConfigHandler {
     pub fn toggle_option(&mut self, name: String) -> Option<Message> {
         let mut option = OptionMessage::default();
         let mut config = self.load_config();
+        #[cfg(target_os = "ios")]
+        let name = match name.as_str() {
+            "ios-watch-start" | "ios-watch-stop" | "view-only" => {
+                let watching = self.config.view_only.v;
+                if crate::ui_interface::is_option_fixed("view_only")
+                    || (name == "ios-watch-start" && watching)
+                    || (name == "ios-watch-stop" && !watching)
+                {
+                    return None;
+                }
+                config.view_only.v = watching;
+                "view-only".to_owned()
+            }
+            _ => name,
+        };
         if name == "show-remote-cursor" {
             config.show_remote_cursor.v = !config.show_remote_cursor.v;
             option.show_remote_cursor = (if config.show_remote_cursor.v {
@@ -3353,7 +3384,9 @@ impl LoginConfigHandler {
             crate::clipboard::try_empty_clipboard_files(crate::clipboard::ClipboardSide::Client, 0);
         }
 
-        if !name.contains("block-input") {
+        if cfg!(target_os = "ios") && name == "view-only" {
+            self.config.view_only.v = config.view_only.v;
+        } else if !name.contains("block-input") {
             self.save_config(config);
         }
         let mut misc = Misc::new();

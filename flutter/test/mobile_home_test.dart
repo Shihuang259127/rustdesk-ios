@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart' show CupertinoSwitch;
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/autocomplete.dart';
+import 'package:flutter_hbb/common/widgets/peer_card.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/pages/home_page.dart';
@@ -13,6 +14,7 @@ import 'package:flutter_hbb/mobile/widgets/ios_shortcut_manager.dart';
 import 'package:flutter_hbb/mobile/widgets/mobile_surface.dart';
 import 'package:flutter_hbb/mobile/widgets/session_actions.dart';
 import 'package:flutter_hbb/models/input_model.dart';
+import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -121,6 +123,48 @@ class _KeyboardInput extends Fake implements InputModel {
 }
 
 void main() {
+  testWidgets('More stays usable as the only Dock action without input',
+      (tester) async {
+    platformFFI.setBindingForTesting(_OutgoingClient());
+    var exits = 0;
+    for (final local in [true, false]) {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: Builder(builder: (context) => SessionDock(
+          onPositionChanged: (_) {},
+          actions: [
+            (icon: Icons.more_horiz, label: 'More', onTap: () {
+              showModalBottomSheet<void>(
+                context: context,
+                isScrollControlled: true,
+                builder: (sheet) => SessionMorePanel(
+                  inputBlocked: true,
+                  viewOnly: local,
+                  onLeaveViewOnly: local ? () => exits++ : null,
+                  controls: const [],
+                  tools: const [],
+                  autoPip: false,
+                  onPip: () {},
+                  onHideToolbar: () {},
+                  onDisconnect: () => Navigator.pop(sheet),
+                  onClose: () => Navigator.pop(sheet),
+                ),
+              );
+            }),
+          ],
+        ))),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.more_horiz));
+      await tester.pumpAndSettle();
+      final status = find.text(local ? 'Switch to control mode' : 'Remote input unavailable');
+      expect(status.hitTestable(), findsOneWidget);
+      await tester.tap(status);
+      expect(exits, 1);
+      await tester.tap(find.text('Disconnect'));
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('Dock settings hide voice, reorder, add a custom key and reset',
       (t) async {
     platformFFI.setBindingForTesting(_OutgoingClient());
@@ -222,6 +266,74 @@ void main() {
     expect(taps, 8);
   });
 
+  for (final size in [const Size(440, 956), const Size(568, 320)]) {
+    testWidgets('Disconnect stays reachable while More scrolls at $size',
+        (tester) async {
+      platformFFI.setBindingForTesting(_OutgoingClient());
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      tester.view.padding = const FakeViewPadding(bottom: 34);
+      addTearDown(tester.view.reset);
+      var disconnected = 0;
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: SessionMorePanel(
+        unlock: const ListTile(title: Text('Unlock PC')),
+        onDisplay: () {},
+        onWatch: () {},
+        onController: () {},
+        onMouse: () {},
+        controls: const [Text('Lock PC')],
+        tools: const [Text('Chat')],
+        autoPip: false,
+        onPip: () {},
+        onHideToolbar: () {},
+        onDisconnect: () => disconnected++,
+        onClose: () {},
+      ))));
+      final exit = find.text('Disconnect').hitTestable();
+      expect(exit, findsOneWidget);
+      final origin = tester.getCenter(exit);
+      expect(tester.getBottomLeft(exit).dy, lessThan(size.height - 34));
+      await tester.drag(find.byType(SingleChildScrollView), const Offset(0, -550));
+      await tester.pumpAndSettle();
+      expect(find.text('Hide Toolbar'), findsNothing);
+      expect(find.byIcon(Icons.picture_in_picture_alt_outlined).hitTestable(),
+          findsOneWidget);
+      expect(tester.getCenter(exit), origin);
+      await tester.tap(exit);
+      expect(disconnected, 1);
+    });
+  }
+
+  testWidgets('collapsed Dock choice and orientation positions stay on this device',
+      (t) async {
+    final book = IosShortcuts();
+    await t.pumpWidget(MaterialApp(home: DockLayoutSettings(book: book)));
+    expect(book.collapsedVoice, isFalse);
+    await t.tap(find.text('Voice'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Collapsed position'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Follow Dock').first);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Left').last);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Follow Dock').last);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Bottom').last);
+    await t.pumpAndSettle();
+    final restored = IosShortcuts(book.encode());
+    expect(restored.collapsedVoice, isTrue);
+    expect(restored.collapsedPositions[Orientation.portrait]?.edge, AxisDirection.left);
+    expect(restored.collapsedPositions[Orientation.landscape]?.edge, AxisDirection.down);
+    expect(restored.dock('Windows'), IosShortcuts.defaultDock);
+    await t.tap(find.text('Reset'));
+    await t.pumpAndSettle();
+    expect(book.collapsedVoice, isFalse);
+    expect(book.collapsedPositions, isEmpty);
+  });
+
   testWidgets('More restores scroll after a subpage or a settings overlay',
       (tester) async {
     platformFFI.setBindingForTesting(_OutgoingClient());
@@ -269,7 +381,7 @@ void main() {
         (tester) async {
       platformFFI.setBindingForTesting(_OutgoingClient());
       var opened = 0;
-      var display = 0, mouse = 0;
+      var display = 0, mouse = 0, hidden = 0;
       await tester.pumpWidget(MaterialApp(
           home: Scaffold(
               body: SessionMorePanel(
@@ -279,7 +391,7 @@ void main() {
         tools: const [Text('Chat'), Text('Note')],
         autoPip: automatic,
         onPip: () => opened++,
-        onHideToolbar: () {},
+        onHideToolbar: () => hidden++,
         onDisconnect: () {},
         onClose: () {},
       ))));
@@ -287,6 +399,7 @@ void main() {
       await tester.tap(find.text('Mouse mode'));
       expect([display, mouse], [1, 1]);
       final pip = find.byIcon(Icons.picture_in_picture_alt_outlined);
+      expect(find.text('Hide Toolbar'), findsNothing);
       expect(find.text('Chat'), findsNothing);
       expect(find.text('Disconnect'), findsOneWidget);
       expect(pip, automatic ? findsNothing : findsOneWidget);
@@ -295,6 +408,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Chat'), findsOneWidget);
       expect(find.text('Note'), findsOneWidget);
+      await tester.tap(find.text('Hide Toolbar'));
+      expect(hidden, 1);
       expect(find.text('Disconnect'), findsNothing);
       expect(pip, automatic ? findsOneWidget : findsNothing);
       if (automatic) await tester.tap(pip);
@@ -344,6 +459,53 @@ void main() {
     change('');
     change('输入');
     expect(edits.skip(5), [(0, '输入')]);
+  });
+
+  testWidgets('iOS delta refills replace the restored voice draft only', (t) async {
+    var remote = '';
+    final editor = IosRemoteTextController((n, text) {
+      remote = remote.substring(0, remote.length - n) + text;
+    });
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    addTearDown(editor.dispose);
+    await t.pumpWidget(MaterialApp(
+        home: IosRemoteEditor(controller: editor, focusNode: focus)));
+    focus.requestFocus();
+    await t.pump();
+    final client = t.state<EditableTextState>(find.byType(IosRemoteEditor))
+        as DeltaTextInputClient;
+    final marker = editor.text;
+    TextEditingDelta insert(String old, String text) => TextEditingDeltaInsertion(
+        oldText: old, textInserted: text, insertionOffset: old.length,
+        selection: TextSelection.collapsed(offset: old.length + text.length),
+        composing: TextRange.empty);
+    const draft = '好像还是会会重复收收';
+    const revised = '好像还是会重复收入';
+    for (final batch in [false, true]) {
+      for (final prefix in [marker, '', '${marker}前文']) {
+        editor.reset();
+        remote = '';
+        client.updateEditingValueWithDeltas([insert(marker, prefix.endsWith('前文') ? '前文$draft' : draft)]);
+        final clear = TextEditingDeltaDeletion(
+            oldText: editor.text,
+            deletedRange: TextRange(start: prefix.length, end: editor.text.length),
+            selection: TextSelection.collapsed(offset: prefix.length),
+            composing: TextRange.empty);
+        final refill = insert(prefix, '$draft$revised');
+        if (batch) {
+          client.updateEditingValueWithDeltas([clear, refill]);
+        } else {
+          client.updateEditingValueWithDeltas([clear]);
+          client.updateEditingValueWithDeltas([refill]);
+        }
+        final expected = prefix.replaceFirst(marker, '') + revised;
+        expect(remote, expected);
+        expect(editor.text.replaceFirst(marker, ''), expected);
+        client.updateEditingValueWithDeltas([insert(editor.text, '好好看看')]);
+        expect(remote, '${expected}好好看看');
+      }
+    }
   });
 
   testWidgets('iOS platform edit ranges replace long dictation across pauses',
@@ -817,6 +979,8 @@ void main() {
     final dock = find.byType(IosSessionKeyboard);
     final top = t.getTopLeft(dock).dy;
     expect(t.getSize(dock).height, 380);
+    expect(find.text('Direct'), findsNothing);
+    expect(find.text('Edit'), findsNothing);
     await t.tap(find.text('Run'));
     expect(input.sent, ['Alt + F2']);
     await t.tap(find.text('PC keyboard'));
@@ -1156,9 +1320,89 @@ void main() {
     final controller = tester.widget<EditableText>(id).controller;
     const selection = TextSelection(baseOffset: 0, extentOffset: 3);
     controller.selection = selection;
-    tester.view.physicalSize = const Size(844, 390);
+    final peers = gFFI.recentPeersModel;
+    peers.peers.add(Peer.fromJson({
+      'id': '987654321',
+      'platform': 'Windows',
+      'alias': 'Test desktop',
+    }));
+    peers.notifyListeners();
+    stateGlobal.isPortrait.value = false;
+    for (final size in [
+      const Size(844, 390),
+      const Size(1194, 834),
+      const Size(1366, 1024),
+      const Size(850, 600),
+      const Size(744, 600),
+      const Size(568, 320)
+    ]) {
+      tester.view.physicalSize = size;
+      final inset = size.height < 500 ? 44.0 : 0.0;
+      tester.view.padding =
+          FakeViewPadding(left: inset, right: inset, bottom: 20);
+      await tester.pumpAndSettle();
+      expect(controller.selection, selection);
+      final picker = find.byIcon(Icons.unfold_more_rounded);
+      final desktop = find.text('Test desktop');
+      expect(desktop.hitTestable(), findsOneWidget);
+      expect(find.byIcon(Icons.qr_code_scanner).hitTestable(), findsOneWidget);
+      final settings = find.byIcon(Icons.settings_outlined);
+      expect(settings.hitTestable(), findsOneWidget);
+      if (size.height >= 600 && size.width >= 850) {
+        expect(picker, findsNothing);
+        expect(
+            tester.getRect(settings).right, lessThan(tester.getRect(id).left));
+        if (size.width == 1194) {
+          await tester.tap(find.byIcon(Icons.grid_view_rounded));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byIcon(Icons.view_list_rounded).last);
+          await tester.pumpAndSettle();
+          expect(peerCardUiType.value, PeerUiType.list);
+          expect(desktop.hitTestable(), findsOneWidget);
+          peerCardUiType.value = PeerUiType.grid;
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.text('Discovered'));
+        await tester.pumpAndSettle();
+        expect(find.text('Discovered'), findsNWidgets(2));
+        await tester.tap(find.text('Recent sessions'));
+        await tester.pumpAndSettle();
+        expect(desktop.hitTestable(), findsOneWidget);
+      } else {
+        expect(picker.hitTestable(), findsOneWidget);
+        expect(tester.getRect(id).bottom, lessThan(tester.getRect(picker).top));
+        expect(tester.getRect(desktop).left, lessThan(size.width / 3));
+      }
+      expect(tester.getRect(id).left, greaterThan(inset));
+      if (size.height < 500) {
+        tester.view.viewInsets = const FakeViewPadding(bottom: 210);
+        await tester.pumpAndSettle();
+        expect(id.hitTestable(), findsOneWidget,
+            reason: 'ID field at $size: ${tester.getRect(id)}');
+        tester.view.resetViewInsets();
+      }
+    }
+    tester.view.resetPadding();
+    tester.view.physicalSize = const Size(1194, 834);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 385);
     await tester.pumpAndSettle();
-    expect(controller.selection, selection);
+    expect(id.hitTestable(), findsOneWidget);
+    expect(find.byIcon(Icons.settings_outlined).hitTestable(), findsOneWidget);
+    tester.view.resetViewInsets();
+    await tester.tap(find.byIcon(Icons.search_rounded));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(EditableText).last, 'not-a-match');
+    await tester.pumpAndSettle();
+    expect(find.text('Test desktop'), findsNothing);
+    tester.view.physicalSize = const Size(744, 600);
+    await tester.pumpAndSettle();
+    expect(find.text('not-a-match'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pumpAndSettle();
+    expect(find.text('Test desktop').hitTestable(), findsOneWidget);
+    peers.peers.clear();
+    peers.notifyListeners();
+    stateGlobal.isPortrait.value = true;
     tester.view.physicalSize = const Size(390, 844);
     await tester.pumpAndSettle();
     expect(controller.selection, selection);
@@ -1169,9 +1413,7 @@ void main() {
     await tester.pump();
     expect(find.byIcon(Icons.cancel), findsNothing);
     expect(find.byType(BottomNavigationBar), findsNothing);
-    await tester.tap(find.byType(Switch));
-    await tester.pumpAndSettle();
-    expect(api.defaults[kOptionViewOnly], 'Y');
+    expect(find.byType(Switch), findsNothing);
     await tester.tap(find.byIcon(Icons.unfold_more_rounded));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Discovered').last);
@@ -1185,8 +1427,22 @@ void main() {
     final previousDesktopType = desktopType;
     if (isDesktop) desktopType = DesktopType.main;
     addTearDown(() => desktopType = previousDesktopType);
+    stateGlobal.isPortrait.value = false;
+    for (final size in [const Size(844, 390), const Size(1194, 834)]) {
+      tester.view.physicalSize = size;
+      tester.view.padding = const FakeViewPadding(left: 44, right: 44);
+      await tester.pumpAndSettle();
+      final settings = tester.getRect(find.byType(Scrollable).first);
+      expect(settings.left, greaterThanOrEqualTo(44));
+      expect(settings.right, lessThanOrEqualTo(size.width - 44));
+    }
+    tester.view.resetPadding();
+    tester.view.physicalSize = const Size(390, 844);
+    stateGlobal.isPortrait.value = true;
+    await tester.pumpAndSettle();
     final themeRow = find.text('Theme');
-    await tester.drag(find.text('ID/Relay Server'), const Offset(0, -330));
+    await tester.dragUntilVisible(find.text('Language'),
+        find.byType(Scrollable).first, const Offset(0, -160));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Language'));
     await tester.pumpAndSettle();
@@ -1227,6 +1483,32 @@ void main() {
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(SessionActions(api.local[SessionActions.option]!).autoPip, isFalse);
+    final modeTile = find.text('Edit on phone');
+    await tester.ensureVisible(modeTile);
+    await tester.pumpAndSettle();
+    final modeSwitch = find.descendant(
+        of: find.ancestor(of: modeTile, matching: find.byType(Row)).first,
+        matching: find.byType(CupertinoSwitch));
+    await tester.tap(modeSwitch);
+    await tester.pumpAndSettle();
+    expect(SessionActions(api.local[SessionActions.option]!).editLocally, isTrue);
+    final padSettings = find.text('Windows controller');
+    await tester.dragUntilVisible(padSettings,
+        find.byType(Scrollable).first, const Offset(0, -100));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(padSettings);
+    await tester.pumpAndSettle();
+    await tester.tap(padSettings);
+    await tester.pumpAndSettle();
+    expect(find.byType(Slider), findsNWidgets(2));
+    await tester.drag(find.byType(Slider).first, const Offset(230, 0));
+    await tester.tap(find.text('Natural scrolling'));
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    final settings = SessionActions(api.local[SessionActions.option]!);
+    expect(settings.pointerSpeed, 200);
+    expect(settings.scrollSpeed, 100);
+    expect(settings.naturalScroll, false);
     final layoutTile = find.text('Dock layout');
     await tester.ensureVisible(layoutTile);
     await tester.pumpAndSettle();
@@ -1289,7 +1571,8 @@ void main() {
     expect(updated.dockAutoHide, isFalse);
     expect(updated.dockSeconds, 15);
     expect(find.text('80%'), findsOneWidget);
-    await tester.dragFrom(const Offset(160, 300), const Offset(0, 210));
+    await tester.dragUntilVisible(find.text('P2P'),
+        find.byType(Scrollable).first, const Offset(0, 180));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('P2P'));
     await tester.pumpAndSettle();
@@ -1314,7 +1597,7 @@ void main() {
     expect(Theme.of(display).appBarTheme.backgroundColor, iosPaper(display));
     expect(Theme.of(display).appBarTheme.foregroundColor, iosInk(display));
     expect(find.text('Default Codec'), findsOneWidget);
-    expect(find.text('View Mode'), findsOneWidget);
+    expect(find.text('View Mode'), findsNothing);
     await tester.tap(find.byIcon(Icons.arrow_back_ios));
     await tester.pumpAndSettle();
     await tester.drag(find.text('Display Settings'), const Offset(0, -300));

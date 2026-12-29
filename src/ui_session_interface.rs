@@ -391,6 +391,27 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn toggle_option(&self, name: String) {
+        // iOS monitor mode only needs a temporary cursor subscription. Never
+        // persist it or change the peer's input permissions.
+        #[cfg(target_os = "ios")]
+        if matches!(name.as_str(), "ios-monitor-start" | "ios-monitor-stop") {
+            let enabled = name == "ios-monitor-start"
+                || self.get_toggle_option("show-remote-cursor".into())
+                || self.get_toggle_option("view-only".into());
+            let mut option = OptionMessage::new();
+            option.show_remote_cursor = if enabled {
+                BoolOption::Yes
+            } else {
+                BoolOption::No
+            }
+            .into();
+            let mut misc = Misc::new();
+            misc.set_option(option);
+            let mut msg = Message::new();
+            msg.set_misc(misc);
+            self.send(Data::Message(msg));
+            return;
+        }
         let msg = self.lc.write().unwrap().toggle_option(name.clone());
         #[cfg(all(target_os = "windows", not(feature = "flutter")))]
         if name == keys::OPTION_ENABLE_FILE_COPY_PASTE {

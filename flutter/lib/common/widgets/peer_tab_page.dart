@@ -28,7 +28,16 @@ import '../../mobile/widgets/mobile_surface.dart';
 import '../../models/platform_model.dart';
 
 class PeerTabPage extends StatefulWidget {
-  const PeerTabPage({Key? key}) : super(key: key);
+  const PeerTabPage({super.key})
+      : sidebarTitle = null,
+        sidebarFooter = null,
+        connectionBar = null;
+  const PeerTabPage.tablet(
+      {super.key,
+      required this.sidebarTitle,
+      required this.sidebarFooter,
+      required this.connectionBar});
+  final Widget? sidebarTitle, sidebarFooter, connectionBar;
   @override
   State<PeerTabPage> createState() => _PeerTabPageState();
 }
@@ -107,7 +116,7 @@ class _PeerTabPageState extends State<PeerTabPage>
       return model.multiSelectionMode ? createMultiSelectionBar(model) : widget;
     }
 
-    return Column(
+    final content = Column(
       textBaseline: TextBaseline.ideographic,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -121,24 +130,115 @@ class _PeerTabPageState extends State<PeerTabPage>
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     Expanded(
-                        child: visibleContextMenuListener(
-                            iosLayout && stateGlobal.isPortrait.isTrue
-                                ? _iosTabPicker(model)
-                                : _createSwitchBar(context))),
-                    if (stateGlobal.isPortrait.isTrue)
+                        child: visibleContextMenuListener(iosLayout
+                            ? _iosTabPicker(model)
+                            : _createSwitchBar(context))),
+                    if (stateGlobal.isPortrait.isTrue || iosLayout)
                       ..._portraitRightActions(context)
                     else
                       ..._landscapeRightActions(context)
                   ],
                 )),
               ),
-            ).paddingOnly(right: stateGlobal.isPortrait.isTrue ? 0 : 12)),
+            ).paddingOnly(
+                right: (stateGlobal.isPortrait.isTrue || iosLayout) ? 0 : 12)),
         _createPeersView(),
       ],
     );
+    if (widget.connectionBar == null) return content;
+    final accent = iosAccent(context);
+    final tabs = model.visibleEnabledOrderedIndexs;
+    final fixed = isOptionFixed(kOptionPeerTabIndex);
+    return Row(children: [
+      Material(
+        color: Color.alphaBlend(accent.withOpacity(.045), iosPaper(context)),
+        child: SizedBox(
+            width: 238,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 4, 32),
+                        child: widget.sidebarTitle),
+                    Expanded(
+                        child: ReorderableListView(
+                      padding: EdgeInsets.zero,
+                      buildDefaultDragHandles:
+                          !isOptionFixed(kOptionPeerTabOrder) &&
+                              !model.multiSelectionMode,
+                      onReorder: model.reorder,
+                      children: [
+                        for (final t in tabs)
+                          Padding(
+                              key: ValueKey(t),
+                              padding: const EdgeInsets.symmetric(vertical: 3),
+                              child: ListTile(
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(13)),
+                                selected: t == model.currentTab,
+                                selectedTileColor: accent.withOpacity(.11),
+                                selectedColor: accent,
+                                iconColor: accent,
+                                minLeadingWidth: 24,
+                                horizontalTitleGap: 14,
+                                visualDensity:
+                                    const VisualDensity(vertical: -1.5),
+                                leading: Icon(switch (PeerTabIndex.values[t]) {
+                                  PeerTabIndex.recent => Icons.history_rounded,
+                                  PeerTabIndex.fav => Icons.star_border_rounded,
+                                  PeerTabIndex.lan => Icons.radar_rounded,
+                                  PeerTabIndex.ab => Icons.contacts_outlined,
+                                  PeerTabIndex.group => Icons.devices_outlined,
+                                }),
+                                title: Text(_sidebarLabel(model, t),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis),
+                                onTap: fixed || model.multiSelectionMode
+                                    ? null
+                                    : () => _selectMobileTab(t),
+                              )),
+                      ],
+                    )),
+                    const Divider(),
+                    widget.sidebarFooter!,
+                  ]),
+            )),
+      ),
+      Expanded(
+          child: Padding(
+        padding: const EdgeInsets.fromLTRB(30, 6, 30, 0),
+        child: Column(children: [
+          widget.connectionBar!,
+          const SizedBox(height: 8),
+          Expanded(child: content),
+        ]),
+      )),
+    ]);
+  }
+
+  String _sidebarLabel(PeerTabModel model, int tab) {
+    if (Localizations.localeOf(context).languageCode == 'zh') {
+      if (tab == PeerTabIndex.recent.index) return '最近访问';
+      if (tab == PeerTabIndex.fav.index) return '我的收藏';
+      if (tab == PeerTabIndex.lan.index) return '局域网';
+    }
+    return model.tabTooltip(tab);
+  }
+
+  Future<void> _selectMobileTab(int tab) async {
+    await handleTabSelection(tab);
+    await bind.setLocalFlutterOption(k: kOptionPeerTabIndex, v: tab.toString());
   }
 
   Widget _iosTabPicker(PeerTabModel model) {
+    if (widget.connectionBar != null) {
+      return Text(_sidebarLabel(model, model.currentTab),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: iosTitleStyle(context).copyWith(fontSize: 25));
+    }
     final fixed = isOptionFixed(kOptionPeerTabIndex);
     return InkWell(
         onTap: () async {
@@ -177,9 +277,7 @@ class _PeerTabPageState extends State<PeerTabPage>
           if (mounted &&
               tab != null &&
               model.visibleEnabledOrderedIndexs.contains(tab)) {
-            await handleTabSelection(tab);
-            await bind.setLocalFlutterOption(
-                k: kOptionPeerTabIndex, v: tab.toString());
+            await _selectMobileTab(tab);
           }
         },
         child: Row(children: [
@@ -706,6 +804,7 @@ class _PeerTabPageState extends State<PeerTabPage>
     // Always show search, refresh
     List<Widget> actions = [
       const PeerSearchBar(),
+      if (widget.connectionBar != null) _createPeerViewTypeSwitch(context),
       if (model.currentTab == PeerTabIndex.ab.index)
         _createRefresh(
             index: PeerTabIndex.ab, loading: gFFI.abModel.currentAbLoading),
@@ -751,7 +850,29 @@ class PeerSearchBar extends StatefulWidget {
 }
 
 class _PeerSearchBarState extends State<PeerSearchBar> {
-  var drawer = false;
+  // iPad split view can remount this widget while the shared filter stays active.
+  bool drawer = iosLayout && peerSearchTextController.text.isNotEmpty;
+  bool _requestFocus = false;
+  final focused = false.obs;
+  final focusNode = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    focusNode.addListener(() {
+      focused.value = focusNode.hasFocus;
+      if (focusNode.hasFocus) {
+        peerSearchTextController.selection = TextSelection(
+            baseOffset: 0, extentOffset: peerSearchTextController.text.length);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    focusNode.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -763,6 +884,7 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
             padding: const EdgeInsets.only(right: 2),
             onTap: () {
               setState(() {
+                _requestFocus = true;
                 drawer = true;
               });
             },
@@ -773,16 +895,8 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
   }
 
   Widget _buildSearchBar() {
-    RxBool focused = false.obs;
-    FocusNode focusNode = FocusNode();
-    focusNode.addListener(() {
-      focused.value = focusNode.hasFocus;
-      peerSearchTextController.selection = TextSelection(
-          baseOffset: 0,
-          extentOffset: peerSearchTextController.value.text.length);
-    });
     return Obx(() => Container(
-          width: stateGlobal.isPortrait.isTrue ? 120 : 140,
+          width: (stateGlobal.isPortrait.isTrue || iosLayout) ? 120 : 140,
           decoration: BoxDecoration(
             color: Theme.of(context).colorScheme.background,
             borderRadius: BorderRadius.circular(6),
@@ -798,7 +912,7 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
                     ).marginSymmetric(horizontal: 4),
                     Expanded(
                       child: TextField(
-                        autofocus: true,
+                        autofocus: _requestFocus,
                         controller: peerSearchTextController,
                         onChanged: (searchText) {
                           peerSearchText.value = searchText;

@@ -31,6 +31,7 @@ void main() {
     expect(enabled, isFalse);
     installed = true;
     await open();
+    expect(find.textContaining('Apple preview'), findsOneWidget);
     await t.tap(find.text('Qwen 0.6B'));
     await t.pumpAndSettle();
     expect(enabled, isTrue);

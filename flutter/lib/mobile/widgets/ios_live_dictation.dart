@@ -12,26 +12,23 @@ class IosLiveDictation {
   IosLiveDictation({
     required this.canSend,
     required this.send,
-    required this.backspace,
     required this.onChanged,
-    required this.live,
+    required this.review,
   });
 
   final bool Function() canSend;
   final Future<void> Function(String) send;
-  final Future<void> Function() backspace;
   final VoidCallback onChanged;
-  final bool live;
+  final bool review;
   final level = ValueNotifier<double>(0);
   final transcript = ValueNotifier<String>('');
 
   static int _nextId = 0;
   final _id = ++_nextId;
   final _done = Completer<DictationResult>();
-  Future<void> _pending = Future.value();
   Timer? _timeout;
   bool _qwen = false;
-  String _last = '', _typed = '', _target = '';
+  String _last = '';
   bool _started = false, _ended = false, _failed = false, _draining = false;
   DictationResult? _release;
 
@@ -89,11 +86,24 @@ class IosLiveDictation {
       if (next.trim().isEmpty || next == _last) return;
       _last = next;
       transcript.value = next;
-      if (live && _release != DictationResult.draft) _queue(next);
     } else if (call.method == 'liveFinished') {
       // Silence may finish recognition before the user has chosen a gesture.
       _ended = true;
       _failed = args['error'] == true;
+      if (_qwen) {
+        // Apple previews never authorize a write. Qwen delivers the final
+        // transcript and completion together, including an empty result.
+        final text = args['text'];
+        final finalText = text is String
+            ? text.replaceAll(RegExp(r'[\r\n\t]+'), ' ').trim()
+            : '';
+        if (_failed || finalText.isEmpty) {
+          _failed = true;
+        } else {
+          _last = finalText;
+          transcript.value = finalText;
+        }
+      }
       if (finishing) {
         _drain();
       } else {
@@ -101,41 +111,6 @@ class IosLiveDictation {
         onChanged();
       }
     }
-  }
-
-  // The peer only accepts text and key events. Serialize replacements and
-  // track completed bridge calls, never the guessed length of pending speech.
-  void _queue(String target) {
-    if (_target == target) return;
-    _target = target;
-    _pending = _pending.then((_) async {
-      if (_done.isCompleted || target != _target) return;
-      try {
-        final old = _typed.characters.iterator;
-        final next = target.characters.iterator;
-        var common = 0;
-        while (
-            old.moveNext() && next.moveNext() && old.current == next.current) {
-          common += old.current.length;
-        }
-        // A single emoji or combining sequence is one editing operation.
-        for (final char
-            in _typed.substring(common).characters.toList().reversed) {
-          if (_done.isCompleted || target != _target) return;
-          if (!canSend()) return cancel();
-          await backspace();
-          _typed = _typed.substring(0, _typed.length - char.length);
-        }
-        if (_done.isCompleted || target != _target || target.length == common) {
-          return;
-        }
-        if (!canSend()) return cancel();
-        await send(target.substring(common));
-        _typed = target;
-      } catch (_) {
-        _close(DictationResult.failed);
-      }
-    });
   }
 
   Future<DictationResult> finish({bool edit = false, bool discard = false}) {
@@ -146,11 +121,10 @@ class IosLiveDictation {
     }
     _release = discard
         ? DictationResult.discarded
-        : edit || !live
+        : edit || review
             ? DictationResult.draft
             : DictationResult.sent;
     onChanged();
-    if (_release != DictationResult.sent) _queue('');
     if (discard || _ended) {
       _drain();
     } else {
@@ -160,7 +134,11 @@ class IosLiveDictation {
         _drain();
       }
 
-      _timeout = Timer(_qwen ? const Duration(seconds: 45) : const Duration(milliseconds: 1500), interrupted);
+      _timeout = Timer(
+          _qwen
+              ? const Duration(seconds: 45)
+              : const Duration(milliseconds: 1500),
+          interrupted);
       remoteChannel.invokeMethod<bool>('finishListening').then((ok) {
         if (ok != true) interrupted();
       }, onError: (Object _) => interrupted());
@@ -172,18 +150,30 @@ class IosLiveDictation {
     if (_done.isCompleted || _draining) return;
     _draining = true;
     _timeout?.cancel();
-    // Stop capturing immediately on discard even if undo takes multiple keys.
     _stop();
-    await _pending;
-    if (_done.isCompleted) return;
     if (!canSend()) return cancel();
     final result = _release!;
-    _close(_failed && result == DictationResult.sent
-        ? DictationResult.failed
-        : result);
+    if (result != DictationResult.sent) {
+      _close(result);
+      return;
+    }
+    // Only a successful final event and a release authorize one remote write.
+    if (_failed) {
+      _close(DictationResult.failed);
+      return;
+    }
+    if (_last.isEmpty) {
+      _close(DictationResult.draft);
+      return;
+    }
+    try {
+      await send(_last);
+      _close(DictationResult.sent);
+    } catch (_) {
+      _close(DictationResult.failed);
+    }
   }
 
-  // Interruptions must never inject deletion into a different session.
   void cancel() => _close(DictationResult.cancelled);
 
   void _stop() {

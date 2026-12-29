@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../common.dart';
 import '../../consts.dart';
+import 'mobile_surface.dart' show DockPosition;
 import 'session_actions.dart';
 
 const shortcutPlatforms = [
@@ -97,6 +98,9 @@ class IosShortcuts {
   static const option = 'ios-keyboard-shortcuts';
   static const defaultDock = ['@keyboard', 'Enter', '@voice', 'Tab', '@more'];
   static const maxDock = 6;
+  // These belong to the local device, independent of the remote OS.
+  bool collapsedVoice = false;
+  final collapsedPositions = <Orientation, DockPosition>{};
   final _dock = <String, List<String>>{};
   static const maxPins = 8;
   static const maxCustom = 16;
@@ -126,6 +130,14 @@ class IosShortcuts {
     try {
       final data = jsonDecode(raw);
       if (data is! Map) return;
+      collapsedVoice = data['collapsedVoice'] == true;
+      for (final orientation in Orientation.values) {
+        final encoded = data['collapsed-${orientation.name}'];
+        if (encoded is String) {
+          final position = DockPosition.decode(encoded);
+          if (position != null) collapsedPositions[orientation] = position;
+        }
+      }
       for (final entry in data.entries) {
         final platform = entry.key;
         if (platform is! String || entry.value is! Map) continue;
@@ -180,6 +192,9 @@ class IosShortcuts {
   }
 
   String encode() => jsonEncode({
+        if (collapsedVoice) 'collapsedVoice': true,
+        for (final entry in collapsedPositions.entries)
+          'collapsed-${entry.key.name}': entry.value.encode(),
         for (final platform in {
           ..._mine.keys,
           ..._pins.keys,

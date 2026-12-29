@@ -1265,7 +1265,7 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
   }
 
   // view mode (mobile only, desktop is in keyboard menu)
-  if (showMobileKeyboardSettings && versionCmp(pi.version, '1.2.0') >= 0) {
+  if (!isIOS && showMobileKeyboardSettings && versionCmp(pi.version, '1.2.0') >= 0) {
     v.add(TToggleMenu(
         value: ffiModel.viewOnly,
         onChanged: (value) async {

@@ -6,40 +6,62 @@ import 'package:flutter_hbb/mobile/widgets/ios_shortcuts.dart';
 import 'package:flutter_hbb/mobile/widgets/session_actions.dart';
 
 void main() {
-  testWidgets(
-      'viewer isolates taps, separates scrolling from pinch and exits locally',
-      (t) async {
-    var taps = 0, exits = 0, zooms = 0;
-    var scroll = Offset.zero;
-    Widget viewer(bool browse) => MaterialApp(
-            home: Scaffold(
-                body: SessionViewer(
-          onExit: () => exits++,
-          onScroll: browse ? (d) => scroll += d : null,
-          onZoom: browse ? (scale, focus, delta) => zooms++ : null,
-          child: GestureDetector(
-              onTap: () => taps++,
-              child: const ColoredBox(color: Colors.black)),
-        )));
-    await t.pumpWidget(viewer(true));
-    await t.dragFrom(const Offset(150, 150), const Offset(0, 100));
-    expect(scroll.dy, greaterThan(0));
-    final moved = scroll;
-    final a = await t.startGesture(const Offset(150, 200));
-    final b = await t.startGesture(const Offset(250, 200));
+  testWidgets('watching zooms and pans locally and never taps the desktop', (t) async {
+    var taps = 0, exits = 0;
+    const target = Key('desktop');
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: SessionViewer(
+      onExit: () => exits++,
+      child: GestureDetector(
+        onTap: () => taps++,
+        child: const ColoredBox(key: target, color: Colors.black),
+      ),
+    ))));
+    final before = t.getRect(find.byKey(target));
+    final a = await t.startGesture(const Offset(250, 250));
+    final b = await t.startGesture(const Offset(400, 250));
     await b.moveBy(const Offset(60, 0));
-    await b.moveBy(const Offset(40, 0));
+    await t.pump();
+    await b.moveBy(const Offset(60, 0));
     await b.up();
     await a.up();
-    expect(zooms, greaterThan(0));
-    expect(scroll, moved);
-    await t.pumpWidget(viewer(false));
-    await t.dragFrom(const Offset(150, 150), const Offset(0, 100));
-    expect(scroll, moved);
+    await t.pumpAndSettle();
+    final zoomed = t.getRect(find.byKey(target));
+    expect(zoomed.width, greaterThan(before.width));
+    await t.dragFrom(const Offset(300, 300), const Offset(-65, 0));
+    await t.pumpAndSettle();
+    final panned = t.getRect(find.byKey(target));
+    expect(panned.left, lessThan(zoomed.left));
+    final lock = find.byIcon(Icons.lock_open_outlined);
+    final fit = find.byIcon(Icons.fit_screen_outlined);
+    expect(t.getCenter(lock).dx, lessThan(60));
+    expect(t.getCenter(fit).dy, greaterThan(t.getCenter(lock).dy));
+    await t.tap(lock);
+    await t.pumpAndSettle();
+    await t.dragFrom(const Offset(300, 300), const Offset(100, 0));
+    final c = await t.startGesture(const Offset(250, 250));
+    final d = await t.startGesture(const Offset(400, 250));
+    await d.moveBy(const Offset(80, 0));
+    await d.moveBy(const Offset(60, 0));
+    await d.up();
+    await c.up();
+    await t.pumpAndSettle();
+    expect(t.getRect(find.byKey(target)), panned);
+    expect(find.text('Exit watching'), findsNothing);
+    await t.tap(fit);
+    await t.pumpAndSettle();
+    expect(t.getRect(find.byKey(target)), before);
+    final unlock = find.byIcon(Icons.lock_outlined);
+    expect(unlock, findsOneWidget);
+    await t.tap(unlock);
+    await t.pumpAndSettle();
+    final viewer = t.widget<InteractiveViewer>(find.byType(InteractiveViewer));
+    expect(viewer.panEnabled && viewer.scaleEnabled, isTrue);
+    await t.tap(lock);
+    await t.pumpAndSettle();
     await t.tapAt(const Offset(100, 100));
     await t.pump();
     expect(taps, 0);
-    await t.tap(find.text('Exit mode'));
+    await t.tap(find.text('Exit watching'));
     expect(exits, 1);
     await t.pumpWidget(const SizedBox.shrink());
   });
@@ -321,7 +343,7 @@ void main() {
           ),
         )),
       ));
-      await tester.tap(find.text('Show desktop'));
+      await tester.tap(find.text('Control mode'));
       expect(taps, 0);
       expect(tester.takeException(), isNull);
     }

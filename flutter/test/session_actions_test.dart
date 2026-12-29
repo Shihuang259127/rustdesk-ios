@@ -2,8 +2,80 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/mobile/widgets/session_actions.dart';
+import 'package:flutter_hbb/mobile/widgets/ios_voice_panel.dart' show VoiceFade;
 
 void main() {
+  test('keyboard defaults to direct and saves the local editing preference', () {
+    final prefs = SessionActions('{}');
+    expect(prefs.editLocally, isFalse);
+    prefs.editLocally = true;
+    expect(SessionActions(prefs.encode()).editLocally, isTrue);
+    prefs.editLocally = false;
+    expect(SessionActions(prefs.encode()).editLocally, isFalse);
+  });
+
+  testWidgets('local IME revisions stay on phone until explicit submission',
+      (t) async {
+    final draft = TextEditingController();
+    final sent = <String>[];
+    var landscape = false;
+    Widget page(bool editing) => MaterialApp(
+            home: Scaffold(
+          body: editing
+              ? Align(
+                  alignment: Alignment.bottomCenter,
+                  child: SizedBox(
+                      height: landscape ? 72 : 112,
+                      width: landscape ? 640 : 340,
+                      child: DictationSheet(
+                        ios: true,
+                        focusKeyboard: true,
+                        controller: draft,
+                        onSubmit: (value) async {
+                          await value.deliver(
+                              canSend: () => true,
+                              input: (text) async {
+                                sent.add(text);
+                              },
+                              pressEnter: () async {
+                                sent.add('Enter');
+                              });
+                          draft.clear();
+                        },
+                      )))
+              : const SizedBox.shrink(),
+        ));
+    await t.pumpWidget(page(true));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), '好像现现');
+    await t.enterText(find.byType(TextField), '好像现在好了');
+    await t.pumpWidget(page(false));
+    await t.pumpWidget(page(true));
+    await t.pumpAndSettle();
+    expect(find.byType(VoiceFade), findsOneWidget);
+    expect(draft.text, '好像现在好了');
+    expect(sent, isEmpty);
+    await t.tap(find.text('仅输入'));
+    await t.pumpAndSettle();
+    expect(sent, ['好像现在好了']);
+    landscape = true;
+    await t.pumpWidget(page(true));
+    expect(find.byType(TextField).hitTestable(), findsOneWidget);
+    expect(find.byType(VoiceFade), findsOneWidget);
+    expect(find.text('发送').hitTestable(), findsOneWidget);
+    final send = t.widget<FilledButton>(find.widgetWithText(FilledButton, '发送'));
+    expect(send.style!.backgroundColor!.resolve({}),
+        Theme.of(t.element(find.byType(TextField))).colorScheme.primary);
+    await t.enterText(find.byType(TextField), '再试试');
+    await t.pump();
+    await t.tap(find.text('发送'));
+    await t.tap(find.text('发送'));
+    await t.pumpAndSettle();
+    expect(sent, ['好像现在好了', '再试试', 'Enter']);
+    await t.pumpWidget(page(false));
+    draft.dispose();
+  });
+
   test('gesture assignments and hotkeys survive restart independently', () {
     final c = SessionActions();
     c.actions[0] = QuickAction.shortcut;
@@ -82,6 +154,59 @@ void main() {
     expect(c.dock, isFalse);
     expect(calls, [0, 1, 2]);
   });
+  test(
+      'submit inputs the final text once before Enter and checks the session again',
+      () async {
+    final events = <String>[];
+    var connected = true;
+    Future<void> send(bool enter, {bool disconnect = false}) =>
+        DraftSubmission('定稿', enter: enter).deliver(
+          canSend: () => connected,
+          input: (text) async {
+            await Future<void>.delayed(Duration.zero);
+            events.add(text);
+            if (disconnect) connected = false;
+          },
+          pressEnter: () async => events.add('Enter'),
+        );
+    await send(true);
+    await send(false);
+    await send(true, disconnect: true);
+    await send(true);
+    expect(events, ['定稿', 'Enter', '定稿', '定稿']);
+  });
+
+  testWidgets('keyboard revisions stay local until input only is tapped',
+      (t) async {
+    DraftSubmission? result;
+    await t.pumpWidget(MaterialApp(
+        home: Builder(
+            builder: (context) => Scaffold(
+                body: TextButton(
+                    onPressed: () async {
+                      result = await showModalBottomSheet<DraftSubmission>(
+                          context: context,
+                          isScrollControlled: true,
+                          builder: (_) => const DictationSheet(
+                              ios: true, focusKeyboard: true));
+                    },
+                    child: const Text('open'))))));
+    await t.tap(find.text('open'));
+    await t.pumpAndSettle();
+    expect(t.testTextInput.isVisible, isTrue);
+    t.testTextInput.updateEditingValue(const TextEditingValue(
+        text: '先先测试', composing: TextRange(start: 0, end: 4)));
+    await t.pump();
+    expect(t.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNull);
+    await t.enterText(find.byType(TextField), '先测试');
+    await t.enterText(find.byType(TextField), '先测试一下。');
+    expect(result, isNull);
+    await t.tap(find.text('仅输入'));
+    await t.pumpAndSettle();
+    expect(result?.text, '先测试一下。');
+    expect(result?.enter, isFalse);
+  });
+
   testWidgets('review a held draft without starting another recording',
       (t) async {
     final calls = <String>[];
@@ -92,14 +217,14 @@ void main() {
       return true;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(remoteChannel, null));
-    String? sent;
+    DraftSubmission? sent;
     await t.pumpWidget(MaterialApp(
         home: Builder(
             builder: (ctx) => Scaffold(
                 body: TextButton(
                     child: const Text('open'),
                     onPressed: () async {
-                      sent = await showModalBottomSheet<String>(
+                      sent = await showModalBottomSheet<DraftSubmission>(
                           context: ctx,
                           isScrollControlled: true,
                           builder: (_) => const DictationSheet(
@@ -113,7 +238,8 @@ void main() {
     expect(sent, isNull);
     await t.tap(find.text('发送'));
     await t.pumpAndSettle();
-    expect(sent, '修改后再发');
+    expect(sent?.text, '修改后再发');
+    expect(sent?.enter, isTrue);
     expect(calls, isNot(contains('listen')));
   });
 
@@ -150,14 +276,14 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(remoteChannel, (call) async => true);
     addTearDown(() => messenger.setMockMethodCallHandler(remoteChannel, null));
-    String? sent;
+    DraftSubmission? sent;
     await t.pumpWidget(MaterialApp(
         home: Builder(
             builder: (ctx) => Scaffold(
                 body: TextButton(
                     child: const Text('open'),
                     onPressed: () async {
-                      sent = await showModalBottomSheet<String>(
+                      sent = await showModalBottomSheet<DraftSubmission>(
                           context: ctx,
                           builder: (_) => const DictationSheet(
                               ios: true, initialDraft: '草稿'));
@@ -198,14 +324,14 @@ void main() {
           : null;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(remoteChannel, null));
-    String? sent;
+    DraftSubmission? sent;
     await t.pumpWidget(MaterialApp(
         home: Builder(
             builder: (ctx) => Scaffold(
                 body: TextButton(
                     child: const Text('open'),
                     onPressed: () async {
-                      sent = await showModalBottomSheet<String>(
+                      sent = await showModalBottomSheet<DraftSubmission>(
                           context: ctx,
                           builder: (_) => const DictationSheet(ios: true));
                     })))));
@@ -245,7 +371,8 @@ void main() {
     await t.enterText(find.byType(TextField), '你好，电脑');
     await t.tap(find.text('发送'));
     await t.pumpAndSettle();
-    expect(sent, '你好，电脑');
+    expect(sent?.text, '你好，电脑');
+    expect(sent?.enter, isTrue);
     expect(calls, ['listen', 'finishListening', 'stopListening']);
 
     sent = null;
@@ -272,7 +399,8 @@ void main() {
     expect(sent, isNull);
     await t.tap(find.text('发送'));
     await t.pumpAndSettle();
-    expect(sent, '先在这里');
+    expect(sent?.text, '先在这里');
+    expect(sent?.enter, isTrue);
     sent = null;
     await t.tap(find.text('open'));
     await t.pumpAndSettle();

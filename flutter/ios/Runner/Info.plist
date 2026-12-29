@@ -6,6 +6,8 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<key>NSFaceIDUsageDescription</key>
+	<string>验证本人身份后，使用本机钥匙串中的密码解锁已绑定的 Windows 电脑。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>使用手机麦克风将你的语音转为可编辑文字。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

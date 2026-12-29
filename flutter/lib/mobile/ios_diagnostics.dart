@@ -151,6 +151,7 @@ class IosDiagnostics with WidgetsBindingObserver {
   static IosDiagnostics? current;
   static const channel = MethodChannel('rustdesk/diagnostics');
   final log = DiagnosticLog();
+  final networkPath = ValueNotifier<DiagnosticEvent?>(null);
   File? _cache;
   Timer? _write;
   String _version = '0', _ios = '0';
@@ -173,7 +174,15 @@ class IosDiagnostics with WidgetsBindingObserver {
         DiagnosticEvent.pipRefresh,
         DiagnosticEvent.pipFailed
       ]) {
-        if (call.method == e.name) record(e);
+        if (call.method != e.name) continue;
+        record(e);
+        if (e == DiagnosticEvent.wifi ||
+            e == DiagnosticEvent.cellular ||
+            e == DiagnosticEvent.other ||
+            e == DiagnosticEvent.offline) {
+          networkPath.value = e;
+        }
+        break;
       }
     });
     try {

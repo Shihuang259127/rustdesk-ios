@@ -5,11 +5,13 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 /// original button stays mounted until release, even under the overlay.
 class VoiceHold {
   const VoiceHold(
-      {required this.start,
+      {this.onTap,
+      required this.start,
       required this.release,
       required this.cancel,
       required this.move});
 
+  final VoidCallback? onTap;
   final VoidCallback start, release, cancel;
   final GestureLongPressMoveUpdateCallback move;
 
@@ -17,6 +19,11 @@ class VoiceHold {
         onPointerCancel: (_) => cancel(),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
+          onTap: onTap == null
+              ? null
+              : () {
+                  if (allowed == null || allowed()) onTap!();
+                },
           onLongPress: () {
             if (allowed == null || allowed()) start();
           },
@@ -70,6 +77,45 @@ enum VoiceSlide {
   }
 }
 
+const voiceTextStyle = TextStyle(
+  color: Colors.white,
+  fontSize: 21,
+  fontWeight: FontWeight.w500,
+  height: 1.36,
+  shadows: [Shadow(color: Colors.black54, blurRadius: 4, offset: Offset(0, 1))],
+);
+
+/// Fade across the entire screen, keeping even a long draft over a dark base.
+class VoiceFade extends StatelessWidget {
+  const VoiceFade({super.key, required this.fade, required this.child});
+
+  final double fade;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Stack(children: [
+        Positioned.fill(child: LayoutBuilder(builder: (_, bounds) {
+          final start = fade / bounds.maxHeight.clamp(fade, double.infinity);
+          return DecoratedBox(
+              decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              stops: [0, start * .32, start * .75, start, 1],
+              colors: const [
+                Color(0x00080e16),
+                Color(0x20080e16),
+                Color(0x92080e16),
+                Color(0xc4080e16),
+                Color(0xf3080e16)
+              ],
+            ),
+          ));
+        })),
+        Padding(padding: EdgeInsets.only(top: fade), child: child),
+      ]);
+}
+
 /// Visual feedback only. The original Dock microphone keeps the pointer
 /// throughout the gesture, even when the finger leaves the Dock.
 class IosVoicePanel extends StatelessWidget {
@@ -97,7 +143,6 @@ class IosVoicePanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final zh = Localizations.localeOf(context).languageCode == 'zh';
-    final dark = Theme.of(context).brightness == Brightness.dark;
     final choosing = !finishing && slide != VoiceSlide.listen;
     final landscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
@@ -127,136 +172,134 @@ class IosVoicePanel extends StatelessWidget {
                 : started
                     ? instruction
                     : (zh ? '正在启动听写' : 'Starting dictation');
-    final tint = dark ? Colors.white : const Color(0xff373b44);
+    const tint = Colors.white;
+    final bottom = edge == AxisDirection.down ? gap : 0.0;
     return AbsorbPointer(
-      child: SafeArea(
-        child: Padding(
-          padding: switch (edge) {
-            AxisDirection.left => const EdgeInsets.only(left: gap),
-            AxisDirection.right => const EdgeInsets.only(right: gap),
-            AxisDirection.up => const EdgeInsets.only(top: gap),
-            AxisDirection.down => const EdgeInsets.only(bottom: gap),
-          },
-          child: Align(
-            alignment: switch (edge) {
-              AxisDirection.left => Alignment.centerLeft,
-              AxisDirection.right => Alignment.centerRight,
-              AxisDirection.up => Alignment.topCenter,
-              AxisDirection.down => Alignment.bottomCenter,
-            },
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Container(
-                key: const ValueKey('voice-feedback'),
-                width: width,
-                height: 88,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                decoration: BoxDecoration(
-                  color:
-                      dark ? const Color(0xf2292c32) : const Color(0xf2f5f6fa),
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: Colors.white38, width: .5),
-                  boxShadow: const [
-                    BoxShadow(
-                        blurRadius: 16,
-                        color: Colors.black26,
-                        offset: Offset(0, 4))
-                  ],
-                ),
-                child: Column(children: [
-                  SizedBox(
-                      height: 24,
-                      child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(hint,
-                              style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w500,
-                                  color: tint)))),
-                  if (!choosing && transcript != null)
-                    ValueListenableBuilder<String>(
-                      valueListenable: transcript!,
-                      builder: (_, text, __) {
-                        if (text.isEmpty) return const SizedBox.shrink();
-                        final chars = text.characters;
-                        return SizedBox(
-                          height: 21,
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              chars.length > 13 ? '…${chars.takeLast(13)}' : text,
-                              maxLines: 1,
-                              style: TextStyle(fontSize: 15, color: tint),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  Expanded(
-                      child: choosing
-                          ? Row(children: [
-                              for (final choice in [
-                                VoiceSlide.discard,
-                                VoiceSlide.edit
-                              ])
-                                Expanded(
-                                    child: Container(
-                                  alignment: Alignment.center,
-                                  margin: const EdgeInsets.fromLTRB(3, 5, 3, 1),
-                                  decoration: BoxDecoration(
-                                      color: slide != choice
-                                          ? tint.withOpacity(.06)
-                                          : choice == VoiceSlide.discard
-                                              ? const Color(0xffd74448)
-                                              : const Color(0xff148264),
-                                      borderRadius: BorderRadius.circular(16)),
-                                  child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                          choice == VoiceSlide.discard
-                                              ? (zh ? '撤回' : 'Discard')
-                                              : (zh ? '编辑' : 'Edit'),
-                                          style: TextStyle(
-                                              fontSize: 14,
-                                              fontWeight: FontWeight.w600,
-                                              color: slide == choice
-                                                  ? Colors.white
-                                                  : tint))),
-                                ))
-                            ])
-                          : ValueListenableBuilder<double>(
-                              valueListenable: level,
-                              builder: (context, volume, _) =>
-                                  TweenAnimationBuilder<double>(
-                                duration:
-                                    MediaQuery.disableAnimationsOf(context)
-                                        ? Duration.zero
-                                        : const Duration(milliseconds: 95),
-                                tween: Tween<double>(
-                                    end: finishing ? 0.0 : volume),
-                                builder: (_, value, __) => Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      for (var i = 0; i < _bars.length; i++)
-                                        Container(
-                                            width: 4,
-                                            margin: const EdgeInsets.symmetric(
-                                                horizontal: 2.5),
-                                            height: 5 + value * _bars[i],
-                                            decoration: BoxDecoration(
-                                                color: Color.lerp(
-                                                    const Color(0xff37b887),
-                                                    const Color(0xff39b3cd),
-                                                    i / (_bars.length - 1)),
-                                                borderRadius:
-                                                    BorderRadius.circular(3))),
-                                    ]),
-                              ),
-                            )),
-                ]),
-              ),
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: VoiceFade(
+          fade: MediaQuery.sizeOf(context).height < 360 ? 28 : 76,
+          child: SafeArea(
+            top: false,
+            minimum: EdgeInsets.only(
+              left: edge == AxisDirection.left ? gap : 0,
+              right: edge == AxisDirection.right ? gap : 0,
+              bottom: bottom + MediaQuery.paddingOf(context).bottom,
             ),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              if (transcript case final current?)
+                ValueListenableBuilder<String>(
+                  valueListenable: current,
+                  builder: (context, text, _) {
+                    if (text.isEmpty) return const SizedBox.shrink();
+                    return ConstrainedBox(
+                      constraints: BoxConstraints(
+                          maxWidth: 680,
+                          maxHeight: MediaQuery.sizeOf(context).height < 360
+                              ? 54
+                              : 86),
+                      child: SingleChildScrollView(
+                        reverse: true,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Text(text,
+                              style: voiceTextStyle,
+                              textAlign: TextAlign.center),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              Align(
+                alignment: switch (edge) {
+                  AxisDirection.left => Alignment.centerLeft,
+                  AxisDirection.right => Alignment.centerRight,
+                  _ => Alignment.center,
+                },
+                child: SizedBox(
+                  key: const ValueKey('voice-feedback'),
+                  width: width,
+                  height: 88,
+                  child: Column(children: [
+                    SizedBox(
+                        height: 36,
+                        child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(hint,
+                                style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                    color: Colors.white70)))),
+                    Expanded(
+                        child: choosing
+                            ? Row(children: [
+                                for (final choice in [
+                                  VoiceSlide.discard,
+                                  VoiceSlide.edit
+                                ])
+                                  Expanded(
+                                      child: Container(
+                                    alignment: Alignment.center,
+                                    margin:
+                                        const EdgeInsets.fromLTRB(3, 5, 3, 1),
+                                    decoration: BoxDecoration(
+                                        color: slide != choice
+                                            ? tint.withOpacity(.06)
+                                            : choice == VoiceSlide.discard
+                                                ? const Color(0xffd74448)
+                                                : const Color(0xff148264),
+                                        borderRadius:
+                                            BorderRadius.circular(16)),
+                                    child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                            choice == VoiceSlide.discard
+                                                ? (zh ? '撤回' : 'Discard')
+                                                : (zh ? '编辑' : 'Edit'),
+                                            style: TextStyle(
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.w600,
+                                                color: slide == choice
+                                                    ? Colors.white
+                                                    : tint))),
+                                  ))
+                              ])
+                            : ValueListenableBuilder<double>(
+                                valueListenable: level,
+                                builder: (context, volume, _) =>
+                                    TweenAnimationBuilder<double>(
+                                  duration:
+                                      MediaQuery.disableAnimationsOf(context)
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 95),
+                                  tween: Tween<double>(
+                                      end: finishing ? 0.0 : volume),
+                                  builder: (_, value, __) => Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        for (var i = 0; i < _bars.length; i++)
+                                          Container(
+                                              width: 4,
+                                              margin:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 2.5),
+                                              height: 5 + value * _bars[i],
+                                              decoration: BoxDecoration(
+                                                  color: Color.lerp(
+                                                      const Color(0xff37b887),
+                                                      const Color(0xff39b3cd),
+                                                      i / (_bars.length - 1)),
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                          3))),
+                                      ]),
+                                ),
+                              )),
+                  ]),
+                ),
+              ),
+            ]),
           ),
         ),
       ),

@@ -1,4 +1,6 @@
 import AVKit
+import LocalAuthentication
+import Security
 import Flutter
 import Network
 import Speech
@@ -211,6 +213,90 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
     }
   }
 
+  // Only public device identities and enrollment flags go into preferences.
+  private func unlockQuery(_ id: String, _ fingerprint: String) -> [String: Any] {
+    [kSecClass as String: kSecClassGenericPassword,
+     kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "rustdesk") + ".windows-unlock",
+     kSecAttrAccount as String: id + ":" + fingerprint]
+  }
+
+  private func configureUnlock(_ id: String, _ result: @escaping FlutterResult) {
+    guard let host = host, !id.isEmpty, host.presentedViewController == nil else {
+      result(FlutterError(code: "unavailable", message: nil, details: nil))
+      return
+    }
+    let defaults = UserDefaults.standard
+    let fp = defaults.string(forKey: "unlock.peer." + id) ?? ""
+    let enabledKey = "unlock.enabled." + id
+    let enabled = defaults.bool(forKey: enabledKey)
+    let query = unlockQuery(id, fp)
+    let alert = UIAlertController(title: "解锁 Windows · " + id, message: nil, preferredStyle: .alert)
+    let fail = { result(FlutterError(code: "keychain", message: nil, details: nil)) }
+    if enabled {
+      alert.message = "已开启。更换密码请先关闭并删除本机保存的密码。"
+      alert.addAction(UIAlertAction(title: "关闭并删除密码", style: .destructive) { _ in
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { fail(); return }
+        defaults.removeObject(forKey: enabledKey)
+        defaults.removeObject(forKey: "unlock.peer." + id)
+        result(false)
+      })
+    } else if fp.isEmpty {
+      alert.message = "请先用操控模式加密连接这台电脑一次，需支持锁屏检查的 Windows 端（1.5.1 或更高）。"
+    } else {
+      alert.message = "每次主动连接时验证面容或指纹，再将密码交给已绑定的电脑检查锁屏并尝试登录。请确认电脑可信。"
+      alert.addTextField { field in
+        field.placeholder = "Windows 登录密码"
+        field.isSecureTextEntry = true
+        field.textContentType = .password
+      }
+      let save = UIAlertAction(title: "开启", style: .default) { [weak alert] _ in
+        guard let field = alert?.textFields?.first, let password = field.text, !password.isEmpty,
+              LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil),
+              let access = SecAccessControlCreateWithFlags(nil,
+                kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .biometryCurrentSet, nil)
+        else { fail(); return }
+        field.text = nil
+        var item = query
+        item[kSecAttrAccessControl as String] = access
+        item[kSecValueData as String] = Data(password.utf8)
+        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { fail(); return }
+        defaults.set(true, forKey: enabledKey)
+        result(true)
+      }
+      alert.addAction(save)
+    }
+    alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in result(nil) })
+    host.present(alert, animated: true)
+  }
+
+  private func readUnlock(_ id: String, _ fingerprint: String, _ result: @escaping FlutterResult) {
+    guard !id.isEmpty, !fingerprint.isEmpty else { result(nil); return }
+    let defaults = UserDefaults.standard
+    let peerKey = "unlock.peer." + id
+    guard defaults.bool(forKey: "unlock.enabled." + id) else {
+      defaults.set(fingerprint, forKey: peerKey)
+      result(nil)
+      return
+    }
+    guard defaults.string(forKey: peerKey) == fingerprint else { result(nil); return }
+    let base = unlockQuery(id, fingerprint)
+    DispatchQueue.global(qos: .userInitiated).async {
+      var query = base
+      query[kSecReturnData as String] = true
+      query[kSecUseOperationPrompt as String] = "解锁 Windows · " + id
+      var data: CFTypeRef?
+      let status = SecItemCopyMatching(query as CFDictionary, &data)
+      let bytes = data as? Data
+      DispatchQueue.main.async {
+        guard status == errSecSuccess, let bytes = bytes,
+              defaults.bool(forKey: "unlock.enabled." + id),
+              defaults.string(forKey: peerKey) == fingerprint else { result(nil); return }
+        result(String(data: bytes, encoding: .utf8))
+      }
+    }
+  }
+
   func attach(to host: FlutterViewController) {
     attachDiagnostics(host)
     if self.host !== host { closePreview() }
@@ -224,6 +310,10 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
       let id = args?["session"] as? String ?? ""
       let token = args?["token"] as? Int ?? 0
       switch call.method {
+      case "configureUnlock":
+        self.configureUnlock(id, result)
+      case "readUnlock":
+        self.readUnlock(id, args?["fingerprint"] as? String ?? "", result)
       case "configurePip", "startPip":
         guard !id.isEmpty, AVPictureInPictureController.isPictureInPictureSupported()
           else { result(false); return }
@@ -262,6 +352,9 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
           engine.stop()
           engine.inputNode.removeTap(onBus: 0)
           self.qwenTapping = false
+          self.task?.cancel()
+          self.task = nil
+          self.recognizer = nil
           DispatchQueue.main.async { [weak self] in
             if self?.qwen === qwen { qwen.finish() }
           }
@@ -476,31 +569,24 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   private func listen(_ reply: @escaping FlutterResult, liveID: Int?) {
     stopListening()
     let token = attempt
-    if QwenSpeech.enabled {
-      listenQwen(reply, liveID: liveID, token: token)
-      return
-    }
+    let useQwen = QwenSpeech.enabled
     SFSpeechRecognizer.requestAuthorization { status in
-      guard status == .authorized else { DispatchQueue.main.async { reply(false) }; return }
       DispatchQueue.main.async {
         guard token == self.attempt else { reply(false); return }
+        if useQwen {
+          self.listenQwen(reply, liveID: liveID, token: token, preview: status == .authorized)
+          return
+        }
+        guard status == .authorized else { reply(false); return }
         self.audio.requestRecordPermission { allowed in
           DispatchQueue.main.async {
-            // A region override need not be the user's spoken language.
-            let preferred = Locale.preferredLanguages.first ?? Locale.current.identifier
-            let locale = preferred.hasPrefix("zh-Hans") ? Locale(identifier: "zh-CN") : Locale(identifier: preferred)
             guard token == self.attempt, allowed, UIApplication.shared.applicationState == .active,
-                  let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable,
-                  recognizer.supportsOnDeviceRecognition else { reply(false); return }
+                  let recognizer = self.localRecognizer() else { reply(false); return }
             do {
               let engine = AVAudioEngine()
               self.engine = engine
               try self.updateAudio()
-              let request = SFSpeechAudioBufferRecognitionRequest()
-              request.requiresOnDeviceRecognition = true
-              request.taskHint = .dictation
-              request.contextualStrings = ["RustDesk", "Codex", "GitHub", "IntelliJ IDEA", "Windows", "Tab", "Enter"]
-              request.shouldReportPartialResults = true
+              let request = self.dictationRequest()
               self.recognizer = recognizer
               let input = engine.inputNode
               let format = input.outputFormat(forBus: 0)
@@ -557,7 +643,25 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
     }
   }
 
-  private func listenQwen(_ reply: @escaping FlutterResult, liveID: Int?, token: Int) {
+  private func localRecognizer() -> SFSpeechRecognizer? {
+    // A region override need not be the user's spoken language.
+    let preferred = Locale.preferredLanguages.first ?? Locale.current.identifier
+    let locale = Locale(identifier: preferred.hasPrefix("zh-Hans") ? "zh-CN" : preferred)
+    guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable,
+          recognizer.supportsOnDeviceRecognition else { return nil }
+    return recognizer
+  }
+
+  private func dictationRequest() -> SFSpeechAudioBufferRecognitionRequest {
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    request.requiresOnDeviceRecognition = true
+    request.taskHint = .dictation
+    request.contextualStrings = ["RustDesk", "Codex", "GitHub", "IntelliJ IDEA", "Windows", "Tab", "Enter"]
+    request.shouldReportPartialResults = true
+    return request
+  }
+
+  private func listenQwen(_ reply: @escaping FlutterResult, liveID: Int?, token: Int, preview: Bool) {
     audio.requestRecordPermission { allowed in
       DispatchQueue.main.async {
         guard allowed, token == self.attempt, UIApplication.shared.applicationState == .active
@@ -572,21 +676,33 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
                 format.commonFormat == .pcmFormatFloat32 else {
             self.stopListening(); reply(false); return
           }
-          self.qwen = QwenSpeech(rate: Int(format.sampleRate)) { [weak self] text, final, error in
+          self.qwen = QwenSpeech(rate: Int(format.sampleRate)) { [weak self] text, error in
             guard let self = self, token == self.attempt else { return }
-            if !text.isEmpty {
-              if let id = liveID {
-                self.channel?.invokeMethod("livePartial", arguments: ["id": id, "text": text])
-              } else { self.channel?.invokeMethod("partial", arguments: text) }
-            }
-            if final {
-              self.stopListening()
-              if let id = liveID {
-                self.channel?.invokeMethod("liveFinished", arguments: ["id": id, "error": error])
-              } else { self.channel?.invokeMethod("finished", arguments: error) }
+            self.stopListening()
+            if let id = liveID {
+              self.channel?.invokeMethod("liveFinished", arguments: ["id": id, "text": text, "error": error])
+            } else {
+              if !text.isEmpty { self.channel?.invokeMethod("partial", arguments: text) }
+              self.channel?.invokeMethod("finished", arguments: error)
             }
           }
-          input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+          // Apple can end its own utterance early. Only Qwen ends this recording.
+          let apple = preview ? self.localRecognizer() : nil
+          let previewRequest = apple == nil ? nil : self.dictationRequest()
+          if let apple = apple, let request = previewRequest {
+            self.recognizer = apple
+            self.task = apple.recognitionTask(with: request) { [weak self] result, _ in
+              guard let text = result?.bestTranscription.formattedString, !text.isEmpty else { return }
+              DispatchQueue.main.async {
+                guard let self = self, self.attempt == token, self.qwenTapping else { return }
+                if let id = liveID {
+                  self.channel?.invokeMethod("livePartial", arguments: ["id": id, "text": text])
+                } else { self.channel?.invokeMethod("partial", arguments: text) }
+              }
+            }
+          }
+          input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            previewRequest?.append(buffer)
             guard let data = buffer.floatChannelData?[0] else { return }
             let pcm = (0..<Int(buffer.frameLength)).map { data[$0 * buffer.stride] }
             let peak = pcm.reduce(Float.zero) { max($0, abs($1)) }

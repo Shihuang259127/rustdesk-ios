@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/mobile/ios_diagnostics.dart';
+import 'package:flutter_hbb/mobile/ios_network_recovery.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mcp/mcp_utils.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
@@ -122,6 +123,79 @@ class FfiModel with ChangeNotifier {
   late VirtualMouseMode virtualMouseMode;
   Timer? _timer;
   Timer? _restartReconnectDelayTimer;
+  IosNetworkRecovery? networkRecovery;
+
+  void startNetworkRecovery(bool Function() canProbe) {
+    final path = IosDiagnostics.current?.networkPath;
+    if (!isIOS || path == null) return;
+    stopNetworkRecovery();
+    networkRecovery = IosNetworkRecovery(
+      path,
+      canProbe: canProbe,
+      refresh: () async {
+        try {
+          await sessionRefreshVideo(sessionId, pi);
+        } catch (e) {
+          debugPrint('Network refresh failed: $e');
+        }
+      },
+      retry: () {
+        final ffi = parent.target;
+        if (ffi != null && !ffi.closed) {
+          reconnect(ffi.dialogManager, sessionId, false);
+        }
+      },
+      waitOffline: () {
+        _timer?.cancel();
+        final ffi = parent.target;
+        if (ffi != null && !ffi.closed) {
+          _showRecovery(ffi.dialogManager, offline: true);
+        }
+      },
+    );
+  }
+
+  void stopNetworkRecovery() {
+    if (networkRecovery == null) return;
+    networkRecovery?.dispose();
+    networkRecovery = null;
+    _timer?.cancel();
+    _timer = null;
+    _reconnects = 1;
+    _offlineReconnectStartTime = null;
+  }
+
+  void _showRecovery(OverlayDialogManager dialogs, {bool offline = false}) {
+    dialogs.dismissAll();
+    void cancel() {
+      stopNetworkRecovery();
+      closeConnection();
+    }
+
+    dialogs.show((_, close, context) => CustomAlertDialog(
+          onCancel: cancel,
+          content: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (offline)
+              const Icon(Icons.wifi_off_rounded)
+            else
+              const SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2)),
+            const SizedBox(width: 12),
+            Flexible(
+                child: Text(offline
+                    ? (Localizations.localeOf(context).languageCode == 'zh'
+                        ? '等待网络恢复'
+                        : 'Waiting for network')
+                    : translate('Connecting...'))),
+            IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: translate('Cancel'),
+                onPressed: cancel),
+          ]),
+        ));
+  }
+
   var _reconnects = 1;
   DateTime? _offlineReconnectStartTime;
   bool _androidDocumentPickerActive = false;
@@ -255,6 +329,7 @@ class FfiModel with ChangeNotifier {
   bool get keyboard => _permissions['keyboard'] != false;
 
   clear() {
+    stopNetworkRecovery();
     _pi = PeerInfo();
     mcpPendingStatus = null;
     lastUserDisplay = null;
@@ -359,6 +434,10 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'sync_platform_additions') {
         handlePlatformAdditions(evt, sessionId, peerId);
       } else if (name == 'connection_ready') {
+        if (networkRecovery != null) {
+          _timer?.cancel();
+          networkRecovery!.connecting();
+        }
         setConnectionType(peerId, evt['secure'] == 'true',
             evt['direct'] == 'true', evt['stream_type'] ?? '');
         resetRestartReconnectState();
@@ -409,6 +488,7 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'on_client_remove') {
         parent.target?.serverModel.onClientRemove(evt);
       } else if (name == 'update_quality_status') {
+        networkRecovery?.quality(evt);
         parent.target?.qualityMonitorModel.updateQualityStatus(evt);
       } else if (name == 'update_block_input_state') {
         updateBlockInputState(evt, peerId);
@@ -908,6 +988,22 @@ class FfiModel with ChangeNotifier {
     final text = evt['text'];
     final link = evt['link'];
 
+    // Never let a delayed network retry override authentication, a manual
+    // disconnect, a relay choice or an explicit computer restart.
+    if (networkRecovery != null &&
+        (type == 'restarting' ||
+            (type == 'restarting-show' && title != 'Connecting...') ||
+            type == 'relay-hint' ||
+            type == 'relay-hint2' ||
+            type == 're-input-password' ||
+            type == 'input-password' ||
+            type == 'input-2fa' ||
+            type == 'wait-remote-accept-nook' ||
+            (type == 'error' && title != 'Connection Error'))) {
+      _timer?.cancel();
+      networkRecovery!.stop();
+    }
+
     // The peer-gone detector reconnects under `restarting-show` rather than an error title, so
     // it needs naming here too. By its own title, not the type: an explicitly restarted remote
     // device reaches the same type from a path this change does not touch.
@@ -963,6 +1059,9 @@ class FfiModel with ChangeNotifier {
         });
       }
     } else if (type == 'restarting-show') {
+      if (title == 'Connecting...' && networkRecovery?.pendingRetry() == true) {
+        return;
+      }
       _restartReconnectDelayTimer?.cancel();
       _restartReconnectDelayTimer = null;
       reconnect(dialogManager, sessionId, false);
@@ -986,6 +1085,14 @@ class FfiModel with ChangeNotifier {
       var hasRetry = evt['hasRetry'] == 'true';
       if (!hasRetry) {
         hasRetry = shouldAutoRetryOnOffline(type, title, text);
+      }
+      if (networkRecovery != null && title == 'Connection Error') {
+        _timer?.cancel();
+        if (!hasRetry) {
+          networkRecovery!.stop();
+        } else if (networkRecovery!.pendingRetry()) {
+          return;
+        }
       }
       showMsgBox(sessionId, type, title, text, link, hasRetry, dialogManager);
     }
@@ -1131,6 +1238,10 @@ class FfiModel with ChangeNotifier {
 
   void reconnect(OverlayDialogManager dialogManager, SessionID sessionId,
       bool forceRelay) {
+    if (networkRecovery != null) {
+      _timer?.cancel();
+      networkRecovery!.connecting();
+    }
     // Disable relative mouse mode before reconnecting to ensure cursor is released.
     parent.target?.inputModel.setRelativeMouseMode(false);
     _cancelPendingMonitorRestore();
@@ -1140,6 +1251,10 @@ class FfiModel with ChangeNotifier {
     IosDiagnostics.current?.record(DiagnosticEvent.retry, forceRelay ? 1 : 0);
     bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
     clearPermissions();
+    if (networkRecovery?.recovering == true) {
+      _showRecovery(dialogManager);
+      return;
+    }
     dialogManager.dismissAll();
     dialogManager.showLoading(translate('Connecting...'),
         onCancel: closeConnection);
@@ -4488,6 +4603,7 @@ class FFI {
   }
 
   Future<void> onEvent2UIRgba() async {
+    ffiModel.networkRecovery?.receivedFrame();
     if (ffiModel.waitForImageDialogShow.isTrue) {
       ffiModel.waitForImageDialogShow.value = false;
       ffiModel.waitForImageTimer?.cancel();
@@ -4562,9 +4678,12 @@ class FFI {
           canvasModel.scale,
           ffiModel.pi.currentDisplay);
     }
+    // Mobile reuses this FFI. start() may have attached another session.
+    if (!closed) return;
     imageModel.callbacksOnFirstImage.clear();
     shortcutModel.clear();
     await imageModel.update(null);
+    if (!closed) return;
     cursorModel.clear();
     ffiModel.clear();
     canvasModel.clear();
@@ -4575,6 +4694,7 @@ class FFI {
     if (closeSession) {
       await bind.sessionClose(sessionId: sessionId);
     }
+    if (!closed) return;
     debugPrint('model $id closed');
     id = '';
   }

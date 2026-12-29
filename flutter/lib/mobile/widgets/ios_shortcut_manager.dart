@@ -615,6 +615,91 @@ class DockLayoutSettings extends StatefulWidget {
 class _DockLayoutSettingsState extends State<DockLayoutSettings> {
   late String platform = widget.platform ?? shortcutPlatforms.first;
 
+  Widget _collapsedSettings(bool zh) {
+    final book = widget.book;
+    final edges = [
+      zh ? '跟随 Dock' : 'Follow Dock',
+      zh ? '顶部' : 'Top',
+      zh ? '右侧' : 'Right',
+      zh ? '底部' : 'Bottom',
+      zh ? '左侧' : 'Left',
+    ];
+    Widget position(Orientation orientation) {
+      final saved = book.collapsedPositions[orientation];
+      final portrait = orientation == Orientation.portrait;
+      return Column(children: [
+        ListTile(
+          title: Text(
+              portrait ? (zh ? '竖屏' : 'Portrait') : (zh ? '横屏' : 'Landscape')),
+          trailing: DropdownButtonHideUnderline(
+              child: DropdownButton<int>(
+            value: saved == null ? 0 : saved.edge.index + 1,
+            items: [
+              for (final (i, label) in edges.indexed)
+                DropdownMenuItem(value: i, child: Text(label)),
+            ],
+            onChanged: (i) => setState(() {
+              if (i == null || i == 0) {
+                book.collapsedPositions.remove(orientation);
+              } else {
+                book.collapsedPositions[orientation] = DockPosition(
+                    AxisDirection.values[i - 1], saved?.fraction ?? .5);
+              }
+            }),
+          )),
+        ),
+        if (saved != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(children: [
+              Text(saved.vertical ? (zh ? '上' : 'Top') : (zh ? '左' : 'Left')),
+              Expanded(
+                  child: Slider(
+                value: saved.fraction,
+                onChanged: (v) => setState(() =>
+                    book.collapsedPositions[orientation] =
+                        DockPosition(saved.edge, v)),
+              )),
+              Text(saved.vertical
+                  ? (zh ? '下' : 'Bottom')
+                  : (zh ? '右' : 'Right')),
+            ]),
+          ),
+      ]);
+    }
+
+    return Material(
+      color: iosCard(context),
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+          child: Row(children: [
+            Expanded(child: Text(zh ? '收起后显示' : 'Collapsed button')),
+            SizedBox(
+                width: 150,
+                child: SessionSegments(
+                  labels: ['Home', zh ? '语音' : 'Voice'],
+                  selected: book.collapsedVoice ? 1 : 0,
+                  onChange: (i) => setState(() => book.collapsedVoice = i == 1),
+                )),
+          ]),
+        ),
+        const Divider(height: 1, indent: 16),
+        ExpansionTile(
+          shape: const Border(),
+          collapsedShape: const Border(),
+          title: Text(zh ? '收起后的位置' : 'Collapsed position'),
+          children: [
+            position(Orientation.portrait),
+            position(Orientation.landscape)
+          ],
+        ),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final zh = _chinese(context);
@@ -681,12 +766,27 @@ class _DockLayoutSettingsState extends State<DockLayoutSettings> {
               zh ? 'Dock 布局' : 'Dock layout',
               zh ? '完成' : 'Done',
               zh ? '恢复默认' : 'Reset',
-              () => setState(
-                  () => book.setDock(platform, IosShortcuts.defaultDock))),
+              () => setState(() {
+                    book.setDock(platform, IosShortcuts.defaultDock);
+                    book.collapsedVoice = false;
+                    book.collapsedPositions.clear();
+                  })),
           Expanded(
               child: ListView(
                   padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
                   children: [
+                _collapsedSettings(zh),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 6, 10, 16),
+                  child: Text(
+                      book.collapsedVoice
+                          ? (zh
+                              ? '轻点展开 Dock，按住说话。'
+                              : 'Tap to expand the Dock. Hold to dictate.')
+                          : (zh ? '轻点展开 Dock。' : 'Tap to expand the Dock.'),
+                      style: TextStyle(
+                          color: iosSecondary(context), fontSize: 13)),
+                ),
                 if (widget.platform == null)
                   SessionSegments(
                       labels: shortcutPlatforms,

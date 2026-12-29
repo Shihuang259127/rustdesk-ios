@@ -32,9 +32,9 @@ void main() {
       await tester.pumpAndSettle();
       final text = tester.widget<RichText>(find.descendant(
           of: find.text(label), matching: find.byType(RichText)));
-      expect(text.text.style?.fontFamily, 'PingFang SC');
+      expect(text.text.style?.fontFamily, 'NotoSansSC');
       final field = tester.widget<EditableText>(find.byType(EditableText));
-      expect(field.style.fontFamily, 'PingFang SC');
+      expect(field.style.fontFamily, 'NotoSansSC');
       expect(field.controller.text, '123 456 789');
       tester.platformDispatcher.localeTestValue = const Locale('zh', 'CN');
     }

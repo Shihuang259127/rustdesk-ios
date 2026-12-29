@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 
 import '../../common.dart';
 import '../../mobile/widgets/mobile_surface.dart';
+import '../../mobile/widgets/ios_unlock.dart';
 import '../../common/formatter/id_formatter.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
@@ -57,7 +58,7 @@ class _PeerCardState extends State<_PeerCard>
   Widget build(BuildContext context) {
     super.build(context);
     return Obx(() =>
-        stateGlobal.isPortrait.isTrue ? _buildPortrait() : _buildLandscape());
+        (stateGlobal.isPortrait.isTrue || iosLayout) ? _buildPortrait() : _buildLandscape());
   }
 
   Widget gestureDetector({required Widget child}) {
@@ -94,6 +95,8 @@ class _PeerCardState extends State<_PeerCard>
         .map((e) => gFFI.abModel.getCurrentAbTagColor(e))
         .toList();
     final title = peer.alias.isNotEmpty ? peer.alias : host;
+    final list =
+        iosTabletLandscape(context) && peerCardUiType.value == PeerUiType.list;
     return gestureDetector(
         child: Material(
             color: iosCard(context),
@@ -101,7 +104,8 @@ class _PeerCardState extends State<_PeerCard>
                 borderRadius: BorderRadius.circular(14),
                 side: BorderSide(color: iosSeparator(context), width: .6)),
             clipBehavior: Clip.antiAlias,
-            child: Column(
+            child: Flex(
+                direction: list ? Axis.horizontal : Axis.vertical,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(
@@ -141,45 +145,52 @@ class _PeerCardState extends State<_PeerCard>
                           child: CustomPaint(
                               painter: TagPainter(radius: 3, colors: colors))),
                   ])),
-                  Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 8),
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Tooltip(
-                                message: [
-                                  peer.alias,
-                                  host,
-                                  if (_showNote(peer)) peer.note
-                                ].where((v) => v.isNotEmpty).join('\n'),
-                                child: Text(
-                                    title.isEmpty ? formatID(peer.id) : title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                        color: iosInk(context),
-                                        fontWeight: FontWeight.w600,
-                                        fontSize: 14))),
-                            if (_showNote(peer))
-                              Text(peer.note,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall),
-                            const SizedBox(height: 3),
-                            Row(children: [
-                              Expanded(
-                                  child: Text(formatID(peer.id),
+                  Flexible(
+                      flex: list ? 3 : 0,
+                      child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 8),
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Tooltip(
+                                    message: [
+                                      peer.alias,
+                                      host,
+                                      if (_showNote(peer)) peer.note
+                                    ].where((v) => v.isNotEmpty).join('\n'),
+                                    child: Text(
+                                        title.isEmpty
+                                            ? formatID(peer.id)
+                                            : title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            color: iosInk(context),
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 14))),
+                                if (_showNote(peer))
+                                  Text(peer.note,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: Theme.of(context)
                                           .textTheme
-                                          .bodySmall
-                                          ?.copyWith(
-                                              color: iosSecondary(context)))),
-                              getOnline(0, peer.online)
-                            ])
-                          ]))
+                                          .bodySmall),
+                                const SizedBox(height: 3),
+                                Row(children: [
+                                  Expanded(
+                                      child: Text(formatID(peer.id),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall
+                                              ?.copyWith(
+                                                  color:
+                                                      iosSecondary(context)))),
+                                  getOnline(0, peer.online)
+                                ])
+                              ])))
                 ])));
   }
 
@@ -679,6 +690,14 @@ abstract class BasePeerCard extends StatelessWidget {
       BuildContext context) async {
     final List<MenuEntryBase<String>> menuItems = [
       _connectAction(context),
+      if (isIOS && peer.platform == kPeerPlatformWindows && !bind.isDisableSettings() &&
+          bind.mainGetBuildinOption(key: kOptionHideToolbarOsPassword) != 'Y')
+        MenuEntryButton<String>(
+          childBuilder: (style) => Text('生物识别解锁 Windows', style: style),
+          proc: () => configureIosUnlock(peer.id),
+          padding: menuPadding,
+          dismissOnClicked: true,
+        ),
       _transferFileAction(context),
       if (!isViewCameraMenuHidden()) _viewCameraAction(context),
       if (!isTerminalMenuHidden()) _terminalAction(context),

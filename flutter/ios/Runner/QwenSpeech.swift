@@ -64,21 +64,25 @@ final class QwenSpeech {
   }
 
   private let rate: Int
-  private let report: (String, Bool, Bool) -> Void
+  private let report: (String, Bool) -> Void
   private var samples = [Float]()
   private var committed = ""
   private var busy = false
   private var ending = false
-  private var lastCount = 0
   private var silence = 0
   private var voiced = false
 
-  init(rate: Int, report: @escaping (String, Bool, Bool) -> Void) {
+  init(rate: Int, report: @escaping (String, Bool) -> Void) {
     self.rate = rate
     self.report = report
+    // Overlap cold model loading with the first audio buffers.
+    Self.worker.async { [weak self] in
+      guard self != nil else { return }
+      _ = QwenSpeech.load()
+    }
   }
 
-  // Main queue. Never queue up partial recognitions behind a slow decoder.
+  // Main queue. Apple supplies previews. Decode each audio sample only once.
   func append(_ pcm: [Float], peak: Float) {
     guard !ending else { return }
     if peak > 0.008 { silence = 0; voiced = true } else { silence += pcm.count }
@@ -86,7 +90,7 @@ final class QwenSpeech {
     if !voiced && samples.count > rate { samples = Array(samples.suffix(rate / 3)) }
     if samples.count > 30 * rate {
       ending = true
-      report("", true, true)
+      report("", true)
       return
     }
     pump()
@@ -97,23 +101,17 @@ final class QwenSpeech {
   private func pump() {
     guard !busy else { return }
     guard voiced && samples.count >= rate / 5 else {
-      if ending { report(committed, true, false) }
+      if ending { report(committed, false) }
       return
     }
-    let boundary = (silence >= rate / 2 && samples.count >= rate) || samples.count >= rate * 14
-    // Start early and coalesce new audio while the previous decode runs.
-    let interval = lastCount == 0 ? rate * 3 / 5 : rate
-    guard ending || boundary || samples.count - lastCount >= interval else { return }
+    // Keep long holds bounded. Prefer a pause near the 14 s segment limit.
+    guard ending || samples.count >= 14 * rate ||
+          (samples.count >= 12 * rate && silence >= rate / 2) else { return }
     let count = min(samples.count, rate * 14)
     let pcm = Array(samples.prefix(count))
-    let final = ending && count == samples.count
-    let seal = final || boundary
-    if seal {
-      samples.removeFirst(count)
-      lastCount = 0
-      silence = 0
-      voiced = !samples.isEmpty
-    } else { lastCount = count }
+    samples.removeFirst(count)
+    silence = 0
+    voiced = !samples.isEmpty
     busy = true
     let sampleRate = rate
     Self.worker.async { [weak self] in
@@ -122,11 +120,9 @@ final class QwenSpeech {
       DispatchQueue.main.async { [weak self] in
         guard let self = self else { return }
         self.busy = false
-        guard let text = text else { self.report("", true, true); return }
-        let full = self.committed + text
-        if seal { self.committed = full }
-        if seal || !self.ending { self.report(full, final, false) }
-        if !final { self.pump() }
+        guard let text = text else { self.report("", true); return }
+        self.committed += text
+        self.pump()
       }
     }
   }
