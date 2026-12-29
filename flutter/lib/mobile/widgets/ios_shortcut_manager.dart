@@ -557,7 +557,10 @@ typedef DockItem = ({IconData? icon, String name, IosShortcut? shortcut});
 
 Map<String, DockItem> dockItems(
     BuildContext context, IosShortcuts book, String platform,
-    {required bool keyboard, required bool canSend, required bool sas}) {
+    {required bool keyboard,
+    required bool canSend,
+    required bool sas,
+    bool allowUnlock = true}) {
   final zh = _chinese(context);
   return {
     if (keyboard)
@@ -567,6 +570,12 @@ Map<String, DockItem> dockItems(
         shortcut: null
       ),
     if (canSend) ...{
+      if (platform == kPeerPlatformWindows && allowUnlock)
+        '@unlock': (
+          icon: Icons.lock_open_rounded,
+          name: zh ? '解锁电脑' : 'Unlock PC',
+          shortcut: null
+        ),
       '@voice': (
         icon: Icons.mic_none_rounded,
         name: zh ? '语音输入' : 'Voice input',

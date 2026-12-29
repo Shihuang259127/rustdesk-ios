@@ -33,8 +33,28 @@ enum VoiceSlide {
   edit;
 
   static VoiceSlide fromDrag(LongPressMoveUpdateDetails details, Size screen,
-      {double rightInset = 0}) {
+      {double rightInset = 0, double leftInset = 0, AxisDirection? dockEdge}) {
     final delta = details.offsetFromOrigin;
+    if (dockEdge != null) {
+      final inward = switch (dockEdge) {
+        AxisDirection.left => delta.dx,
+        AxisDirection.right => -delta.dx,
+        AxisDirection.up => delta.dy,
+        AxisDirection.down => -delta.dy,
+      };
+      if (inward < 40) return listen;
+      final center = (screen.width + leftInset - rightInset) / 2;
+      final split = switch (dockEdge) {
+        AxisDirection.left =>
+          leftInset + IosVoicePanel.gap + IosVoicePanel.width / 2,
+        AxisDirection.right => screen.width -
+            rightInset -
+            IosVoicePanel.gap -
+            IosVoicePanel.width / 2,
+        _ => center,
+      };
+      return details.globalPosition.dx < split ? discard : edit;
+    }
     if (screen.width > screen.height) {
       // The landscape microphone is at the right edge, not at the split.
       if (delta.dx > -40 && delta.dy > -48) return listen;
@@ -56,7 +76,9 @@ class IosVoicePanel extends StatelessWidget {
   const IosVoicePanel({
     super.key,
     required this.slide,
+    this.dockEdge,
     required this.level,
+    this.transcript,
     required this.started,
     this.ended = false,
     this.live = true,
@@ -67,7 +89,9 @@ class IosVoicePanel extends StatelessWidget {
   static const _bars = [6, 11, 19, 9, 25, 14, 31, 17, 24, 8, 14, 10, 6];
 
   final VoiceSlide slide;
+  final AxisDirection? dockEdge;
   final ValueListenable<double> level;
+  final ValueListenable<String>? transcript;
   final bool started, finishing, ended, live;
 
   @override
@@ -77,14 +101,20 @@ class IosVoicePanel extends StatelessWidget {
     final choosing = !finishing && slide != VoiceSlide.listen;
     final landscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
+    final edge =
+        dockEdge ?? (landscape ? AxisDirection.right : AxisDirection.down);
     final instruction = live
-        ? landscape
+        ? dockEdge != null
             ? (zh
-                ? '松手完成 · 左滑选择撤回或编辑'
-                : 'Release to finish · Slide left for options')
-            : (zh
-                ? '松手完成 · 上滑撤回或编辑'
-                : 'Release to finish · Slide up for options')
+                ? '松手完成 · 向屏幕内滑动撤回或编辑'
+                : 'Release to finish · Slide inward for options')
+            : landscape
+                ? (zh
+                    ? '松手完成 · 左滑选择撤回或编辑'
+                    : 'Release to finish · Slide left for options')
+                : (zh
+                    ? '松手完成 · 上滑撤回或编辑'
+                    : 'Release to finish · Slide up for options')
         : (zh ? '松手编辑 · 滑动可撤回' : 'Release to edit · Slide to discard');
     final hint = finishing
         ? (zh ? '正在整理文字' : 'Finishing dictation')
@@ -101,11 +131,19 @@ class IosVoicePanel extends StatelessWidget {
     return AbsorbPointer(
       child: SafeArea(
         child: Padding(
-          padding: EdgeInsets.only(
-              right: landscape ? gap : 0, bottom: landscape ? 0 : gap),
+          padding: switch (edge) {
+            AxisDirection.left => const EdgeInsets.only(left: gap),
+            AxisDirection.right => const EdgeInsets.only(right: gap),
+            AxisDirection.up => const EdgeInsets.only(top: gap),
+            AxisDirection.down => const EdgeInsets.only(bottom: gap),
+          },
           child: Align(
-            alignment:
-                landscape ? Alignment.centerRight : Alignment.bottomCenter,
+            alignment: switch (edge) {
+              AxisDirection.left => Alignment.centerLeft,
+              AxisDirection.right => Alignment.centerRight,
+              AxisDirection.up => Alignment.topCenter,
+              AxisDirection.down => Alignment.bottomCenter,
+            },
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: Container(
@@ -136,6 +174,25 @@ class IosVoicePanel extends StatelessWidget {
                                   fontSize: 13,
                                   fontWeight: FontWeight.w500,
                                   color: tint)))),
+                  if (!choosing && transcript != null)
+                    ValueListenableBuilder<String>(
+                      valueListenable: transcript!,
+                      builder: (_, text, __) {
+                        if (text.isEmpty) return const SizedBox.shrink();
+                        final chars = text.characters;
+                        return SizedBox(
+                          height: 21,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              chars.length > 13 ? '…${chars.takeLast(13)}' : text,
+                              maxLines: 1,
+                              style: TextStyle(fontSize: 15, color: tint),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                   Expanded(
                       child: choosing
                           ? Row(children: [

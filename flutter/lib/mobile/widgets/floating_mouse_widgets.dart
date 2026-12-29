@@ -47,10 +47,12 @@ class FloatingMouseWidgets extends StatefulWidget {
   // Null keeps the shared Android layout. iOS draws the wheel above the
   // canvas so that a scroll cannot also move the remote pointer.
   final bool? iosDock;
+  final EdgeInsets? dockInset;
   const FloatingMouseWidgets({
     super.key,
     required this.ffi,
     this.iosDock,
+    this.dockInset,
   });
 
   @override
@@ -117,7 +119,7 @@ class _FloatingMouseWidgetsState extends State<FloatingMouseWidgets> {
     if (dock == null) return controls(null);
     return LayoutBuilder(
         builder: (context, bounds) =>
-            controls(IosMouseLayout(context, bounds.biggest, dock: dock)));
+            controls(IosMouseLayout(context, bounds.biggest, dock: dock, dockInset: widget.dockInset)));
   }
 }
 

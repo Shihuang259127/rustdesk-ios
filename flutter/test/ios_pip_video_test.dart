@@ -124,6 +124,24 @@ void main() {
     expect(bridge.calls, isEmpty);
   });
 
+  test('PiP pause stops only video until play or foreground restoration',
+      () async {
+    Future<void> event(String name, {bool foreground = false}) =>
+        video.handlePlayback(session, name, foreground: foreground);
+    await event('pipPause');
+    await event('pipRefresh');
+    expect(bridge.calls, ['subscribe []']);
+    expect(session.closed, isFalse);
+    await event('pipPlay');
+    expect(bridge.calls, ['subscribe []', 'subscribe [1]', 'refresh 1']);
+    bridge.calls.clear();
+    await event('pipPause');
+    await event('pipHidden');
+    await video.setHidden(session, false);
+    await event('pipPause', foreground: true);
+    expect(bridge.calls, ['subscribe []', 'subscribe [1]', 'refresh 1']);
+  });
+
   test('background dismissal drops the video subscription', () async {
     await video.setHidden(session, false);
     expect(bridge.calls, isEmpty);

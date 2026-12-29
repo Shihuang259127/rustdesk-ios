@@ -554,6 +554,80 @@ class _CanvasQuickButtonsState extends State<CanvasQuickButtons> {
 
 typedef DockAction = ({IconData? icon, String label, VoidCallback onTap});
 
+/// No raw mouse or keyboard listeners here. A tap only reveals local controls.
+class SessionViewer extends StatefulWidget {
+  const SessionViewer(
+      {super.key,
+      required this.child,
+      required this.onExit,
+      this.onScroll,
+      this.onZoom});
+  final Widget child;
+  final VoidCallback onExit;
+  final ValueChanged<Offset>? onScroll;
+  final void Function(double, Offset, Offset)? onZoom;
+
+  @override
+  State<SessionViewer> createState() => _SessionViewerState();
+}
+
+class _SessionViewerState extends State<SessionViewer> {
+  bool _controls = false;
+  double _scale = 1;
+  bool _pinching = false;
+  Timer? _hide;
+
+  @override
+  void dispose() {
+    _hide?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    return Stack(fit: StackFit.expand, children: [
+      GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          _hide?.cancel();
+          setState(() => _controls = !_controls);
+          if (_controls) {
+            _hide = Timer(const Duration(seconds: 4),
+                () => setState(() => _controls = false));
+          }
+        },
+        onScaleStart: (_) {
+          _scale = 1;
+          _pinching = false;
+        },
+        onScaleUpdate: (d) {
+          if (d.pointerCount > 1) {
+            _pinching = true;
+            if (d.scale > 0) {
+              widget.onZoom?.call(
+                  d.scale / _scale, d.localFocalPoint, d.focalPointDelta);
+              _scale = d.scale;
+            }
+          } else if (!_pinching) {
+            widget.onScroll?.call(d.focalPointDelta);
+          }
+        },
+        child: IgnorePointer(child: widget.child),
+      ),
+      if (_controls)
+        Positioned(
+            top: 12,
+            right: 12,
+            child: FilledButton.icon(
+              onPressed: widget.onExit,
+              icon: const Icon(Icons.close, size: 18),
+              label: Text(zh ? '退出模式' : 'Exit mode'),
+            )),
+    ]);
+  }
+}
+
 // Keep the session and its input connection alive under this local touchpad.
 class SessionTouchpad extends StatelessWidget {
   const SessionTouchpad({
@@ -561,12 +635,14 @@ class SessionTouchpad extends StatelessWidget {
     required this.peer,
     required this.landscape,
     required this.showDock,
+    this.dockInset,
     required this.onExit,
     required this.gestures,
   });
 
   final String peer;
   final bool landscape, showDock;
+  final EdgeInsets? dockInset;
   final VoidCallback onExit;
   final Widget Function(Widget) gestures;
 
@@ -578,8 +654,10 @@ class SessionTouchpad extends StatelessWidget {
       color: iosPaper(context),
       child: SafeArea(
         child: Padding(
-          padding: EdgeInsets.fromLTRB(
-              12, 0, landscape ? 84 : 12, showDock && !landscape ? 92 : 12),
+          padding: showDock && dockInset != null
+              ? dockInset! + const EdgeInsets.all(12)
+              : EdgeInsets.fromLTRB(
+                  12, 0, landscape ? 84 : 12, showDock && !landscape ? 92 : 12),
           child: LayoutBuilder(builder: (context, bounds) {
             final compact = bounds.maxHeight < 190 || bounds.maxWidth < 260;
             return Column(children: [
@@ -661,6 +739,39 @@ class SessionTouchpad extends StatelessWidget {
   }
 }
 
+class DockPosition {
+  const DockPosition(this.edge, this.fraction);
+
+  final AxisDirection edge;
+  final double fraction;
+  bool get vertical =>
+      edge == AxisDirection.left || edge == AxisDirection.right;
+  String encode() => '${edge.name}:$fraction';
+
+  static DockPosition? decode(String raw) {
+    final parts = raw.split(':');
+    if (parts.length != 2) return null;
+    final fraction = double.tryParse(parts.last);
+    if (fraction == null ||
+        !fraction.isFinite ||
+        fraction < 0 ||
+        fraction > 1) {
+      return null;
+    }
+    for (final edge in AxisDirection.values) {
+      if (edge.name == parts.first) return DockPosition(edge, fraction);
+    }
+    return null;
+  }
+
+  EdgeInsets get inset => switch (edge) {
+        AxisDirection.left => const EdgeInsets.only(left: 68),
+        AxisDirection.right => const EdgeInsets.only(right: 68),
+        AxisDirection.up => const EdgeInsets.only(top: 68),
+        AxisDirection.down => const EdgeInsets.only(bottom: 68),
+      };
+}
+
 class SessionDock extends StatefulWidget {
   static const defaultTransparency = 40;
   static const maxTransparency = 80;
@@ -669,6 +780,8 @@ class SessionDock extends StatefulWidget {
     super.key,
     required this.actions,
     this.vertical = false,
+    this.position,
+    this.onPositionChanged,
     this.collapsed = false,
     this.atEnd = false,
     this.paused = false,
@@ -683,6 +796,8 @@ class SessionDock extends StatefulWidget {
   }) : assert(actions.length > 0);
 
   final List<DockAction> actions;
+  final DockPosition? position;
+  final ValueChanged<DockPosition>? onPositionChanged;
   final bool vertical, collapsed, atEnd, paused;
   final int autoHideSeconds;
   final int backgroundTransparency;
@@ -702,7 +817,11 @@ class _SessionDockState extends State<SessionDock> {
   final _touches = <int>{};
   double _distance = 0;
 
-  bool get vertical => widget.vertical;
+  DockPosition? _drag;
+  final _area = GlobalKey();
+  Offset _grab = Offset.zero;
+  DockPosition? get _position => _drag ?? widget.position;
+  bool get vertical => _position?.vertical ?? widget.vertical;
   bool get collapsed => widget.collapsed;
 
   void _restartIdle() {
@@ -733,6 +852,7 @@ class _SessionDockState extends State<SessionDock> {
   @override
   void didUpdateWidget(SessionDock oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.vertical != widget.vertical) _drag = null;
     if (oldWidget.collapsed != collapsed ||
         oldWidget.vertical != vertical ||
         oldWidget.paused != widget.paused ||
@@ -749,6 +869,9 @@ class _SessionDockState extends State<SessionDock> {
   }
 
   void _release(PointerEvent event) {
+    if (event is PointerCancelEvent && _drag != null) {
+      setState(() => _drag = null);
+    }
     _touches.remove(event.pointer);
     _restartIdle();
   }
@@ -772,8 +895,76 @@ class _SessionDockState extends State<SessionDock> {
   int get _micIndex => widget.microphoneIndex ?? widget.actions.length ~/ 2;
   int get _count => widget.actions.length + (widget.microphone == null ? 0 : 1);
 
+  double _extent(bool side, double available) {
+    final desired =
+        side ? 10 + _count * 54.0 : (_count * 84.0).clamp(60.0, 420.0);
+    return desired.clamp(0.0, available).toDouble();
+  }
+
+  void _beginMove(LongPressStartDetails details) {
+    final box = _area.currentContext!.findRenderObject() as RenderBox;
+    final point = box.globalToLocal(details.globalPosition);
+    final size = box.size;
+    final available = vertical ? size.height : size.width;
+    final length = collapsed ? _diameter : _extent(vertical, available);
+    final center = (available - length) * _fraction + length / 2;
+    _grab =
+        vertical ? Offset(0, point.dy - center) : Offset(point.dx - center, 0);
+    HapticFeedback.selectionClick();
+  }
+
+  double get _fraction =>
+      _position?.fraction ?? (collapsed ? (widget.atEnd ? 1 : 0) : .5);
+
+  void _moveDock(LongPressMoveUpdateDetails details) {
+    final box = _area.currentContext!.findRenderObject() as RenderBox;
+    final p = box.globalToLocal(details.globalPosition);
+    final size = box.size;
+    final distances = {
+      AxisDirection.left: p.dx,
+      AxisDirection.right: size.width - p.dx,
+      AxisDirection.up: p.dy,
+      AxisDirection.down: size.height - p.dy,
+    };
+    // Keep the current edge near corners until the finger clearly leaves it.
+    final current = _position?.edge ??
+        (vertical ? AxisDirection.right : AxisDirection.down);
+    final edge = distances[current]! <= 32
+        ? current
+        : distances.entries.reduce((a, b) => a.value <= b.value ? a : b).key;
+    final side = edge == AxisDirection.left || edge == AxisDirection.right;
+    final available = side ? size.height : size.width;
+    final length = collapsed ? _diameter : _extent(side, available);
+    final center = side ? p.dy - _grab.dy : p.dx - _grab.dx;
+    final fraction = available <= length
+        ? .5
+        : ((center - length / 2) / (available - length))
+            .clamp(0.0, 1.0)
+            .toDouble();
+    setState(() => _drag = DockPosition(edge, fraction));
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.onPositionChanged == null) return _content(context);
+    final edge = _position?.edge ??
+        (vertical ? AxisDirection.right : AxisDirection.down);
+    return SafeArea(
+      minimum: const EdgeInsets.all(8),
+      child: Align(
+        key: _area,
+        alignment: switch (edge) {
+          AxisDirection.left => Alignment.centerLeft,
+          AxisDirection.right => Alignment.centerRight,
+          AxisDirection.up => Alignment.topCenter,
+          AxisDirection.down => Alignment.bottomCenter,
+        },
+        child: _content(context),
+      ),
+    );
+  }
+
+  Widget _content(BuildContext context) {
     final reduce = MediaQuery.disableAnimationsOf(context);
     final mic = widget.microphone;
     final target = collapsed ? 0.0 : 1.0;
@@ -788,6 +979,23 @@ class _SessionDockState extends State<SessionDock> {
         onPointerCancel: _release,
         child: GestureDetector(
             onTap: collapsed ? widget.onShow : null,
+            onLongPressStart:
+                widget.onPositionChanged == null ? null : _beginMove,
+            onLongPressMoveUpdate:
+                widget.onPositionChanged == null ? null : _moveDock,
+            onLongPressCancel: widget.onPositionChanged == null
+                ? null
+                : () {
+                    if (_drag != null) setState(() => _drag = null);
+                  },
+            onLongPressEnd: widget.onPositionChanged == null
+                ? null
+                : (_) {
+                    final position = _drag;
+                    if (position == null) return;
+                    setState(() => _drag = null);
+                    widget.onPositionChanged!(position);
+                  },
             onHorizontalDragStart: vertical ? null : _start,
             onHorizontalDragUpdate: vertical ? null : _move,
             onHorizontalDragEnd: vertical ? null : _end,
@@ -797,9 +1005,11 @@ class _SessionDockState extends State<SessionDock> {
             child: SafeArea(
               top: vertical,
               left: !vertical,
-              minimum: vertical
-                  ? const EdgeInsets.fromLTRB(0, 8, 8, 8)
-                  : const EdgeInsets.fromLTRB(18, 0, 18, 8),
+              minimum: widget.onPositionChanged != null
+                  ? EdgeInsets.zero
+                  : vertical
+                      ? const EdgeInsets.fromLTRB(0, 8, 8, 8)
+                      : const EdgeInsets.fromLTRB(18, 0, 18, 8),
               child: Center(
                 widthFactor: vertical ? 1 : null,
                 heightFactor: 1,
@@ -808,10 +1018,7 @@ class _SessionDockState extends State<SessionDock> {
                   height: vertical ? double.infinity : _thickness,
                   child: LayoutBuilder(builder: (context, box) {
                     final available = vertical ? box.maxHeight : box.maxWidth;
-                    final desired = vertical
-                        ? 10 + _count * 54.0
-                        : (_count * 84.0).clamp(60.0, 420.0);
-                    final extent = desired.clamp(0.0, available);
+                    final extent = _extent(vertical, available);
                     return TweenAnimationBuilder<double>(
                       tween: Tween(end: target),
                       duration: reduce
@@ -824,9 +1031,11 @@ class _SessionDockState extends State<SessionDock> {
                         final length = _diameter + (extent - _diameter) * open;
                         final breadth =
                             _diameter + (_thickness - _diameter) * open;
-                        final start = (available - extent) / 2 * open +
-                            (widget.atEnd ? available - _diameter : 0) *
-                                (1 - open);
+                        final start = _position != null
+                            ? (available - length) * _fraction
+                            : (available - extent) / 2 * open +
+                                (widget.atEnd ? available - _diameter : 0) *
+                                    (1 - open);
                         final slot = (extent - 10) / _count;
                         final micSize = slot.clamp(0.0, _diameter).toDouble();
                         final micStart = start +
@@ -970,6 +1179,9 @@ class _SessionDockState extends State<SessionDock> {
                 Expanded(
                   child: Tooltip(
                     message: action.label,
+                    triggerMode: widget.onPositionChanged == null
+                        ? null
+                        : TooltipTriggerMode.manual,
                     child: InkWell(
                       splashFactory: NoSplash.splashFactory,
                       highlightColor: Colors.transparent,
@@ -1246,6 +1458,9 @@ class SessionMorePanel extends StatefulWidget {
     this.onDisplay,
     this.onMouse,
     this.onController,
+    this.unlock,
+    this.onBrowse,
+    this.onMonitor,
     this.controller = false,
     required this.controls,
     required this.tools,
@@ -1256,8 +1471,8 @@ class SessionMorePanel extends StatefulWidget {
     required this.onClose,
   });
 
-  final Widget? mobileActions;
-  final VoidCallback? onDisplay, onMouse, onController;
+  final Widget? mobileActions, unlock;
+  final VoidCallback? onDisplay, onMouse, onController, onBrowse, onMonitor;
   final bool controller;
   final List<Widget> controls, tools;
   final bool autoPip;
@@ -1304,12 +1519,23 @@ class _SessionMorePanelState extends State<SessionMorePanel> {
             ...widget.tools,
             if (widget.autoPip) pip,
           ] else ...[
+            if (widget.unlock != null) widget.unlock!,
             if (widget.onDisplay != null)
               ListTile(
                   leading: const Icon(Icons.desktop_windows_outlined),
                   title: Text(translate('Display')),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: widget.onDisplay),
+            if (widget.onBrowse != null)
+              ListTile(
+                  leading: const Icon(Icons.chrome_reader_mode_outlined),
+                  title: Text(zh ? '浏览模式' : 'Browse mode'),
+                  onTap: widget.onBrowse),
+            if (widget.onMonitor != null)
+              ListTile(
+                  leading: const Icon(Icons.monitor_outlined),
+                  title: Text(zh ? '显示器模式' : 'Monitor mode'),
+                  onTap: widget.onMonitor),
             if (widget.onController != null)
               ListTile(
                   leading: const Icon(Icons.touch_app_outlined),

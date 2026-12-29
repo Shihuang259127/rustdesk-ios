@@ -1,7 +1,64 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/mobile/ios_diagnostics.dart';
+
+/// Keep Flutter's focus, keyboard and selection handling, but ask iOS for
+/// the actual edit ranges instead of guessing whether a clear was a deletion.
+class IosRemoteEditor extends EditableText {
+  IosRemoteEditor({
+    super.key,
+    required IosRemoteTextController controller,
+    required super.focusNode,
+  }) : super(
+          controller: controller,
+          style: const TextStyle(color: Color(0)),
+          cursorColor: const Color(0),
+          backgroundCursorColor: const Color(0),
+          showCursor: false,
+          enableInteractiveSelection: false,
+          autocorrect: false,
+          smartDashesType: SmartDashesType.disabled,
+          smartQuotesType: SmartQuotesType.disabled,
+          keyboardType: TextInputType.multiline,
+          textInputAction: TextInputAction.newline,
+          maxLines: null,
+        );
+
+  @override
+  EditableTextState createState() => _IosRemoteEditorState();
+}
+
+class _IosRemoteEditorState extends EditableTextState with DeltaTextInputClient {
+  @override
+  TextInputConfiguration get textInputConfiguration =>
+      super.textInputConfiguration.copyWith(enableDeltaModel: true);
+
+  @override
+  void updateEditingValueWithDeltas(List<TextEditingDelta> deltas) {
+    if (!widget.focusNode.hasPrimaryFocus || deltas.isEmpty) return;
+    final editor = widget.controller as IosRemoteTextController;
+    var next = editor.value;
+    for (final delta in deltas) {
+      // UIKit can queue an insertion before it receives our empty marker.
+      // Never reapply an older editor's range to a new document.
+      if (delta.oldText != next.text &&
+          !(delta.oldText.isEmpty && next.text == IosRemoteTextController._marker)) {
+        return;
+      }
+      next = delta.apply(next);
+    }
+    // One platform batch may delete and reinsert an entire sentence. Publish
+    // only its net edit, so unchanged text never goes through the bridge twice.
+    editor._applyingDelta = true;
+    try {
+      super.updateEditingValue(next);
+    } finally {
+      editor._applyingDelta = false;
+    }
+  }
+}
 
 /// The hidden iOS editor holds only the text typed since the last focus change.
 /// Listen to editing values, because accepting a candidate can change just the
@@ -21,6 +78,7 @@ class IosRemoteTextController extends TextEditingController {
   Timer? _replacementTimer;
   bool _wasComposing = false;
   bool _hadMarker = true;
+  bool _applyingDelta = false;
 
   IosRemoteTextController(this.onEdit) : super.fromValue(_initial) {
     addListener(_sync);
@@ -69,6 +127,21 @@ class IosRemoteTextController extends TextEditingController {
         ? editing.text.substring(0, editing.composing.start)
         : editing.text;
     final current = prefix.startsWith(_marker) ? prefix.substring(1) : prefix;
+    if (_applyingDelta) {
+      _forgetReplacement();
+      if (_wasComposing && !current.startsWith(_sent)) return;
+      if (editing.text.isEmpty && _sent.isEmpty) {
+        _resetBuffer();
+        if (!wasComposing && hadMarker) onEdit(1, '');
+        return;
+      }
+      _publish(current);
+      // Keep offsets valid for characters already queued after Enter.
+      // _publish refuses to retract any submitted line.
+      if (editing.text.isEmpty) _resetBuffer();
+      return;
+    }
+    // Snapshot-only clients cannot distinguish a buffer reset from a delete.
     // The first marked update arrived in time. Its final commit can take
     // longer than the idle clear timeout, even with an empty committed prefix.
     if (_beforeClear.isNotEmpty && _wasComposing) {
@@ -169,6 +242,11 @@ class IosRemoteTextController extends TextEditingController {
         }
       }
     }
+    _publish(current);
+  }
+
+  void _publish(String current) {
+    if (_sent == current) return;
     if (current.startsWith(_sent)) {
       final addition = current.substring(_sent.length);
       _sent = current;
@@ -178,6 +256,11 @@ class IosRemoteTextController extends TextEditingController {
     // Diff in graphemes. UTF-16 offsets can split an emoji or send two deletes.
     final common = _commonPrefix(_sent, current);
     final count = _sent.substring(common).characters.length;
+    // The remote caret cannot safely backspace across submitted input.
+    if (_sent.substring(common).contains(RegExp(r'[\r\n\t]'))) {
+      _resetBuffer();
+      return;
+    }
     _sent = current;
     onEdit(count, current.substring(common));
   }

@@ -457,9 +457,10 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   }
   func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
     guard preview === controller, !suppressAutoPip else { return }
+    guard controller.isPictureInPictureActive, paused == playing else { return }
     paused = !playing
     DesktopFrames.shared.setMode(playing ? .live : .paused)
-    if playing { refreshFrame() }
+    pipEvents?.invokeMethod(playing ? "pipPlay" : "pipPause", arguments: pipToken)
     controller.invalidatePlaybackState()
   }
   func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {

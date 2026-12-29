@@ -145,7 +145,8 @@ void main() {
     addTearDown(beam.dispose);
     model.image = arrow;
     var taps = 0;
-    Future<void> frame(Color color) => tester.pumpWidget(MultiProvider(
+    Future<void> frame(Color color, {bool monitor = false}) =>
+        tester.pumpWidget(MultiProvider(
           providers: [
             Provider<FfiModel>.value(value: peer),
             Provider<CanvasModel>.value(value: canvas),
@@ -159,7 +160,7 @@ void main() {
                 onTap: () => taps++,
                 child: ColoredBox(color: color),
               )),
-              remote.CursorPaint('peer'),
+              remote.CursorPaint('peer', monitor: monitor),
             ]),
           ),
         ));
@@ -185,6 +186,14 @@ void main() {
     expect(tester.getTopLeft(cursor), const Offset(170, 84));
     expect(tester.getSize(cursor), const Size(32, 40));
     expect(tester.widget<RawImage>(cursor).image, same(beam));
+
+    // In monitor mode the same FittedBox scales the desktop and pointer.
+    await frame(Colors.black, monitor: true);
+    expect(tester.getTopLeft(cursor), const Offset(80, 40));
+    model.x = 230;
+    await frame(Colors.black, monitor: true);
+    expect(tester.getTopLeft(cursor), const Offset(230, 40));
+    expect(tester.getSize(cursor), const Size(16, 20));
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('cancelling a double-tap hold releases left', (tester) async {

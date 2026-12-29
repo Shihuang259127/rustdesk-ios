@@ -71,6 +71,33 @@ void main() {
     expect(sent, ['千问']);
   });
 
+  testWidgets('Qwen shows partial speech while held and replaces it on release',
+      (t) async {
+    final done = start();
+    await t.pump();
+    await messenger.handlePlatformMessage(
+        remoteChannel.name,
+        const StandardMethodCodec().encodeMethodCall(
+            MethodCall('qwenStarted', {'id': id})), (_) {});
+    await t.pumpWidget(MaterialApp(home: IosVoicePanel(
+        slide: VoiceSlide.listen, level: voice.level, transcript: voice.transcript,
+        started: true, finishing: false)));
+    await event(text: '实时转转');
+    await t.pump();
+    expect(find.text('实时转转'), findsOneWidget);
+    expect(sent, ['实时转转']);
+    await event(text: '实时转写');
+    await t.pump();
+    expect(find.text('实时转写'), findsOneWidget);
+    expect(sent, ['实时转转', '<back>', '写']);
+    await t.pumpWidget(const SizedBox.shrink());
+    voice.finish();
+    await event(text: '实时转写');
+    await event();
+    expect(await done, DictationResult.sent);
+    expect(sent.length, 3);
+  });
+
   testWidgets('a held draft keeps revisions private until the final result',
       (t) async {
     final done = start(review: true);

@@ -101,7 +101,9 @@ final class QwenSpeech {
       return
     }
     let boundary = (silence >= rate / 2 && samples.count >= rate) || samples.count >= rate * 14
-    guard ending || boundary || samples.count - lastCount >= rate * 2 else { return }
+    // Start early and coalesce new audio while the previous decode runs.
+    let interval = lastCount == 0 ? rate * 3 / 5 : rate
+    guard ending || boundary || samples.count - lastCount >= interval else { return }
     let count = min(samples.count, rate * 14)
     let pcm = Array(samples.prefix(count))
     let final = ending && count == samples.count

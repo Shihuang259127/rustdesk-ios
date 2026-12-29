@@ -10,27 +10,36 @@ import 'ios_design.dart';
 /// Both mouse layers use the same safe canvas coordinates. The keyboard
 /// already reduces the canvas, while the Dock floats over it.
 class IosMouseLayout {
-  IosMouseLayout(BuildContext context, Size size, {required bool dock}) {
+  IosMouseLayout(BuildContext context, Size size,
+      {required bool dock, EdgeInsets? dockInset}) {
     final vertical = MediaQuery.orientationOf(context) == Orientation.landscape;
     // The Scaffold consumes the home indicator inset before laying out its body.
     final bottom = dock
         ? MediaQueryData.fromView(View.of(context)).viewPadding.bottom
         : 0.0;
     const dockExtent = 60.0 + 8;
-    final right = size.width - 12 - (dock && vertical ? dockExtent : 0);
-    final height = size.height - bottom - (dock && !vertical ? dockExtent : 0);
+    final reserve = !dock
+        ? EdgeInsets.zero
+        : dockInset ??
+            (vertical
+                ? const EdgeInsets.only(right: dockExtent)
+                : const EdgeInsets.only(bottom: dockExtent));
+    final right = size.width - 12 - reserve.right;
+    final height = size.height - bottom - reserve.vertical;
     horizontal = height < 144;
     final beside = height < 216;
     final wheelSize = horizontal ? const Size(132, 44) : const Size(44, 132);
-    final y = math.max(
-        0.0,
-        math.min((height - wheelSize.height) * .5,
-            height - wheelSize.height - (beside ? 0 : 80)));
+    final y = reserve.top +
+        math.max(
+            0.0,
+            math.min((height - wheelSize.height) * .5,
+                height - wheelSize.height - (beside ? 0 : 80)));
     wheel = Offset(right - wheelSize.width, y) & wheelSize;
     final edge = beside ? wheel.left - 10 : right;
     final base = beside ? wheel.center.dy - 22 : wheel.bottom + 28;
     buttons = Rect.fromLTWH(edge - 96, base, 96, 44);
-    bounds = Rect.fromLTRB(8, 0, right, height);
+    bounds = Rect.fromLTRB(
+        8 + reserve.left, reserve.top, right, height + reserve.top);
   }
 
   late final bool horizontal;
@@ -125,7 +134,9 @@ class IosMouseBar extends StatefulWidget {
       {super.key,
       required this.input,
       required this.canSend,
+      this.dockInset,
       this.dock = false});
+  final EdgeInsets? dockInset;
   final bool dock;
   final InputModel input;
   final bool Function() canSend;
@@ -268,7 +279,7 @@ class _IosMouseBarState extends State<IosMouseBar> {
   Widget build(BuildContext context) =>
       LayoutBuilder(builder: (context, bounds) {
         final layout =
-            IosMouseLayout(context, bounds.biggest, dock: widget.dock);
+            IosMouseLayout(context, bounds.biggest, dock: widget.dock, dockInset: widget.dockInset);
         final zh = Localizations.localeOf(context).languageCode == 'zh';
         return Stack(children: [
           Positioned.fromRect(

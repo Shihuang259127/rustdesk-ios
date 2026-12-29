@@ -167,6 +167,15 @@ void main() {
     await t.tap(find.text('Reset'));
     await t.pumpAndSettle();
     expect(book.dock('Windows'), IosShortcuts.defaultDock);
+    final dockContext = t.element(find.byType(DockLayoutSettings));
+    expect(
+        dockItems(dockContext, book, 'Windows',
+            keyboard: true, canSend: true, sas: false),
+        contains('@unlock'));
+    expect(
+        dockItems(dockContext, book, 'Mac OS',
+            keyboard: true, canSend: true, sas: false),
+        isNot(contains('@unlock')));
     expect(
         dockItems(t.element(find.byType(DockLayoutSettings)), book, 'Windows',
                 keyboard: false, canSend: false, sas: false)
@@ -335,6 +344,89 @@ void main() {
     change('');
     change('输入');
     expect(edits.skip(5), [(0, '输入')]);
+  });
+
+  testWidgets('iOS platform edit ranges replace long dictation across pauses',
+      (tester) async {
+    final edits = <(int, String)>[];
+    final editor = IosRemoteTextController((n, s) => edits.add((n, s)));
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    addTearDown(editor.dispose);
+    await tester.pumpWidget(MaterialApp(
+        home: IosRemoteEditor(controller: editor, focusNode: focus)));
+    focus.requestFocus();
+    await tester.pump();
+    expect(tester.testTextInput.setClientArgs!['enableDeltaModel'], true);
+    final client = tester.state<EditableTextState>(find.byType(IosRemoteEditor))
+        as DeltaTextInputClient;
+    final marker = editor.text;
+    TextEditingDelta insert(String old, String text) => TextEditingDeltaInsertion(
+        oldText: old, textInserted: text, insertionOffset: old.length,
+        selection: TextSelection.collapsed(offset: old.length + text.length),
+        composing: TextRange.empty);
+    TextEditingDelta clear(String old) => TextEditingDeltaDeletion(
+        oldText: old, deletedRange: TextRange(start: 0, end: old.length),
+        selection: const TextSelection.collapsed(offset: 0),
+        composing: TextRange.empty);
+    const draft = '不信还还还是没没行，还是没有解决决，我先先微信输入法这个问题';
+    const finalText = '不行，还是没有解决微信输入法这个问题。';
+    client.updateEditingValueWithDeltas([insert(marker, draft)]);
+    expect(edits, [(0, draft)]);
+    await tester.pump(const Duration(seconds: 2));
+    client.updateEditingValueWithDeltas([clear(editor.text), insert('', finalText)]);
+    expect(edits.last, (draft.length - 1, finalText.substring(1)));
+    client.updateEditingValueWithDeltas([clear(editor.text)]);
+    await tester.pump(const Duration(seconds: 2));
+    client.updateEditingValueWithDeltas([insert('', '完全改写')]);
+    expect(edits.skip(2), [(finalText.length, ''), (0, '完全改写')]);
+    final old = editor.text;
+    client.updateEditingValueWithDeltas([TextEditingDeltaReplacement(
+        oldText: old, replacedRange: TextRange(start: 0, end: old.length),
+        replacementText: '好好👩‍💻', selection: const TextSelection.collapsed(offset: 7),
+        composing: TextRange.empty)]);
+    expect(edits.last, (4, '好好👩‍💻'));
+    client.updateEditingValueWithDeltas([insert(editor.text, '好好👩‍💻')]);
+    expect(edits.last, (0, '好好👩‍💻'));
+    final stale = clear(editor.text);
+    editor.reset();
+    client.updateEditingValueWithDeltas([stale]);
+    expect(edits.length, 6);
+
+    // Exercise the actual platform channel, including a range-only commit.
+    Future<void> update(String old, int start, int end, String text,
+        {bool marked = false}) async {
+      final length = old.length + text.length - (end - start);
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          SystemChannels.textInput.name,
+          SystemChannels.textInput.codec.encodeMethodCall(MethodCall(
+              'TextInputClient.updateEditingStateWithDeltas', [
+            -1,
+            {
+              'deltas': [
+                {
+                  'oldText': old, 'deltaStart': start, 'deltaEnd': end,
+                  'deltaText': text, 'selectionBase': length,
+                  'selectionExtent': length, 'selectionIsDirectional': false,
+                  'selectionAffinity': 'TextAffinity.downstream',
+                  'composingBase': marked ? 1 : -1,
+                  'composingExtent': marked ? length : -1,
+                }
+              ]
+            }
+          ])), (_) {});
+    }
+    await update(marker, 1, 1, 'ni', marked: true);
+    await update(editor.text, 1, 3, '你', marked: true);
+    expect(edits.length, 6);
+    await update(editor.text, -1, -1, '');
+    expect(edits.last, (0, '你'));
+    await update(editor.text, 2, 2, '\n');
+    await update(marker + '你\n', 3, 3, '下一行');
+    expect(edits.skip(7), [(0, '\n'), (0, '下一行')]);
+    client.updateEditingValueWithDeltas([clear(editor.text)]);
+    expect(edits.length, 9);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('iOS IME buffer replacement does not replay dictated text',

@@ -2390,31 +2390,53 @@ class CanvasModel with ChangeNotifier {
   Size? _mobileViewport;
   ({Size size, Offset offset, double scale})? _lockedBeforeKeyboard;
 
-  void setMobileViewport(Size viewport, {bool typing = false}) {
+  void setMobileViewport(Size viewport,
+      {bool typing = false, bool rotated = false}) {
     if (viewport.isEmpty) return;
     final previous = _mobileViewport;
     _mobileViewport = viewport;
     _size = viewport;
-    if (!_locked || previous == viewport) return;
+    if (!_locked || (previous == viewport && !rotated)) return;
+    if (rotated) {
+      _lockedBeforeKeyboard = null;
+      _fitMobileViewport();
+      return;
+    }
 
     // A lock prevents gestures from moving the image, not a viewport resize.
     // Keep the original framing across intermediate IME sizes, never across
     // a rotation or a change of remote display.
-    final saved = _lockedBeforeKeyboard;
-    if (typing && previous != null && saved == null) {
-      _lockedBeforeKeyboard =
+    if (typing && previous != null) {
+      _lockedBeforeKeyboard ??=
           (size: previous, offset: Offset(_x, _y), scale: _scale);
     }
-    if (!typing) _lockedBeforeKeyboard = null;
-    if (!typing && saved != null && saved.size == viewport) {
-      _scale = saved.scale;
-      _x = saved.offset.dx;
-      _y = saved.offset.dy;
-      _imageOverflow.value = _x < 0 || _y < 0;
-      notifyListeners();
-    } else {
+    final saved = _lockedBeforeKeyboard;
+    if (!typing || saved?.size == viewport) _lockedBeforeKeyboard = null;
+    if (saved == null || (!typing && saved.size != viewport)) {
       _fitMobileViewport();
+      return;
     }
+    _scale = saved.scale;
+    _x = saved.offset.dx;
+    _y = saved.offset.dy;
+    final cursor = parent.target?.cursorModel;
+    if (typing && cursor != null) {
+      // Measure from the original frame, not from the previous IME animation tick.
+      final x = _x + cursor.x * _scale;
+      final y = _y + cursor.y * _scale;
+      if (viewport.width < saved.size.width &&
+          x >= viewport.width &&
+          x < saved.size.width) {
+        _x -= x - max(0.0, viewport.width - 24);
+      }
+      if (viewport.height < saved.size.height &&
+          y >= viewport.height &&
+          y < saved.size.height) {
+        _y -= y - max(0.0, viewport.height - 24);
+      }
+    }
+    _imageOverflow.value = _x < 0 || _y < 0;
+    notifyListeners();
   }
 
   void _fitMobileViewport() {

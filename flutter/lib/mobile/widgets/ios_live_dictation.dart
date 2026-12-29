@@ -23,6 +23,7 @@ class IosLiveDictation {
   final VoidCallback onChanged;
   final bool live;
   final level = ValueNotifier<double>(0);
+  final transcript = ValueNotifier<String>('');
 
   static int _nextId = 0;
   final _id = ++_nextId;
@@ -87,6 +88,7 @@ class IosLiveDictation {
           (args['text'] as String).replaceAll(RegExp(r'[\r\n\t]+'), ' ');
       if (next.trim().isEmpty || next == _last) return;
       _last = next;
+      transcript.value = next;
       if (live && _release != DictationResult.draft) _queue(next);
     } else if (call.method == 'liveFinished') {
       // Silence may finish recognition before the user has chosen a gesture.
@@ -194,6 +196,7 @@ class IosLiveDictation {
     _timeout?.cancel();
     if (!_draining) _stop();
     if (result != DictationResult.draft) _last = '';
+    transcript.dispose();
     level.dispose();
     _done.complete(result);
   }

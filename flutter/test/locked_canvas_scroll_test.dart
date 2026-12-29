@@ -71,7 +71,8 @@ class _Session extends Fake implements FFI {
 }
 
 void main() {
-  testWidgets('locked canvas fits the IME, rotation and explicit reset',
+  testWidgets(
+      'locked canvas only shifts for an obscured cursor and fits on rotation',
       (tester) async {
     platformFFI.setBindingForTesting(_MouseBinding());
     final session = _Session();
@@ -95,13 +96,23 @@ void main() {
     canvas.setLocked(true);
     final before = (canvas.x, canvas.y, canvas.scale);
     canvas.setMobileViewport(const Size(440, 600), typing: true);
+    expect((canvas.x, canvas.y, canvas.scale), before);
+    await session.cursorModel
+        .updateCursorPosition({'x': '300', 'y': '400'}, session.id);
     canvas.setMobileViewport(narrow, typing: true);
-    checkFit(narrow);
+    expect(canvas.scale, before.$3);
+    expect(canvas.x, before.$1);
+    expect(canvas.y + 400 * canvas.scale, narrow.height - 24);
     canvas.setMobileViewport(const Size(440, 700), typing: true);
+    expect((canvas.x, canvas.y, canvas.scale), before);
     canvas.setMobileViewport(portrait);
     expect((canvas.x, canvas.y, canvas.scale), before);
+    canvas.setMobileViewport(const Size(240, 928), typing: true);
+    expect(canvas.x + 300 * canvas.scale, 216);
+    expect(canvas.y, before.$2);
+    canvas.setMobileViewport(portrait);
     canvas.setMobileViewport(narrow, typing: true);
-    canvas.setMobileViewport(landscape);
+    canvas.setMobileViewport(landscape, typing: true, rotated: true);
     checkFit(landscape);
     canvas.setMobileViewport(portrait);
     checkFit(portrait);

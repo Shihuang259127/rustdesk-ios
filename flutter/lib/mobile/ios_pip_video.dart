@@ -26,6 +26,18 @@ class IosPipVideo {
     _pending = Future.value();
   }
 
+  // A delayed background callback must never pause an already restored session.
+  Future<void> handlePlayback(FFI ffi, String event,
+      {required bool foreground}) async {
+    if (event == 'pipHidden' || event == 'pipPause') {
+      if (!foreground) await setHidden(ffi, true);
+    } else if (event == 'pipPlay') {
+      await setHidden(ffi, false);
+    } else if (event == 'pipRefresh' && !paused) {
+      await sessionRefreshVideo(ffi.sessionId, ffi.ffiModel.pi);
+    }
+  }
+
   Future<void> setHidden(FFI ffi, bool hidden) {
     final wasPaused = paused;
     _hidden = hidden;

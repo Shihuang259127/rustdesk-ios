@@ -25,6 +25,7 @@ class IosSessionKeyboard extends StatefulWidget {
     required this.onPrompt,
     required this.onChord,
     this.onSecureAttention,
+    this.beforeShortcut,
     required this.peerPlatform,
     required this.isMac,
     required this.extended,
@@ -42,7 +43,7 @@ class IosSessionKeyboard extends StatefulWidget {
   final bool Function() canSend;
   final InputModel input;
   final ValueChanged<String> onPrompt, onChord;
-  final VoidCallback? onSecureAttention;
+  final VoidCallback? onSecureAttention, beforeShortcut;
   final String peerPlatform;
   final bool isMac, extended, pinned;
   final VoidCallback onPin;
@@ -217,6 +218,7 @@ class _IosSessionKeyboardState extends State<IosSessionKeyboard> {
 
   void _execute(IosShortcut item) {
     if (!widget.canSend()) return;
+    widget.beforeShortcut?.call();
     item.execute(
       onKey: widget.input.inputKey,
       onPrompt: widget.onPrompt,

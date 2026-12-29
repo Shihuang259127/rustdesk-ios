@@ -6,6 +6,44 @@ import 'package:flutter_hbb/mobile/widgets/ios_shortcuts.dart';
 import 'package:flutter_hbb/mobile/widgets/session_actions.dart';
 
 void main() {
+  testWidgets(
+      'viewer isolates taps, separates scrolling from pinch and exits locally',
+      (t) async {
+    var taps = 0, exits = 0, zooms = 0;
+    var scroll = Offset.zero;
+    Widget viewer(bool browse) => MaterialApp(
+            home: Scaffold(
+                body: SessionViewer(
+          onExit: () => exits++,
+          onScroll: browse ? (d) => scroll += d : null,
+          onZoom: browse ? (scale, focus, delta) => zooms++ : null,
+          child: GestureDetector(
+              onTap: () => taps++,
+              child: const ColoredBox(color: Colors.black)),
+        )));
+    await t.pumpWidget(viewer(true));
+    await t.dragFrom(const Offset(150, 150), const Offset(0, 100));
+    expect(scroll.dy, greaterThan(0));
+    final moved = scroll;
+    final a = await t.startGesture(const Offset(150, 200));
+    final b = await t.startGesture(const Offset(250, 200));
+    await b.moveBy(const Offset(60, 0));
+    await b.moveBy(const Offset(40, 0));
+    await b.up();
+    await a.up();
+    expect(zooms, greaterThan(0));
+    expect(scroll, moved);
+    await t.pumpWidget(viewer(false));
+    await t.dragFrom(const Offset(150, 150), const Offset(0, 100));
+    expect(scroll, moved);
+    await t.tapAt(const Offset(100, 100));
+    await t.pump();
+    expect(taps, 0);
+    await t.tap(find.text('Exit mode'));
+    expect(exits, 1);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('desktop uses saved position and ignores long drags', (t) async {
     var taps = 0;
     await t.pumpWidget(MaterialApp(

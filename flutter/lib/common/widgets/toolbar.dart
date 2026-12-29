@@ -481,8 +481,9 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
               showRequestElevationDialog(sessionId, ffi.dialogManager)),
     );
   }
-  // osPassword
-  if (isDefaultConn &&
+  // The iOS Windows session exposes this directly in More and the Dock.
+  if (!(isIOS && pi.platform == kPeerPlatformWindows) &&
+      isDefaultConn &&
       allowInput() &&
       bind.mainGetBuildinOption(key: kOptionHideToolbarOsPassword) != 'Y') {
     v.add(
