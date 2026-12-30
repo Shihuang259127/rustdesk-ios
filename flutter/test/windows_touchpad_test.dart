@@ -4,6 +4,92 @@ import 'package:flutter_hbb/mobile/widgets/windows_touchpad.dart';
 import 'package:flutter_hbb/mobile/widgets/session_actions.dart';
 
 void main() {
+  testWidgets('pointer gain follows swipe speed and resets between gestures',
+      (t) async {
+    final moves = <Offset>[];
+    await t.pumpWidget(WindowsTouchpad(
+      onMove: moves.add,
+      onScroll: (_) => fail('unexpected scroll'),
+      onClick: (_) => fail('unexpected click'),
+      onDrag: (_) => fail('unexpected drag'),
+      onChord: (_) => fail('unexpected chord'),
+      child: const SizedBox.expand(),
+    ));
+    for (final ms in [10, 50, 250, 0]) {
+      final finger = await t.startGesture(const Offset(120, 150));
+      await finger.moveBy(const Offset(20, 0),
+          timeStamp: Duration(milliseconds: ms));
+      await finger.up();
+    }
+    expect(moves.map((d) => d.dx), [34, 20, 11, 20]);
+  });
+
+  testWidgets(
+      'touch scrolls at contact, holds for right click or drag, pans with two fingers',
+      (t) async {
+    final events = <String>[];
+    const p = Offset(120, 150);
+    await t.pumpWidget(MaterialApp(
+      home: WindowsTouchpad(
+        pointAt: (position) {
+          if (position.dx < 50) return false;
+          events.add('point ${position.dx}');
+          return true;
+        },
+        onMove: (_) => events.add('pan'),
+        onZoom: (scale, _, __) => events.add('zoom $scale'),
+        onScroll: (delta) => events.add('scroll ${delta.dx} ${delta.dy}'),
+        onClick: (right) => events.add(right ? 'right' : 'left'),
+        onDrag: (down) => events.add(down ? 'down' : 'up'),
+        onChord: events.add,
+        child: const SizedBox.expand(),
+      ),
+    ));
+    await t.tapAt(const Offset(20, 150));
+    await t.tapAt(p);
+    await t.tapAt(p);
+    final pan = await t.startGesture(p);
+    await pan.moveBy(const Offset(24, 0));
+    await pan.up();
+    expect(events, [
+      'point 120.0', 'left', 'point 120.0', 'left',
+      'point 120.0', 'scroll 24.0 0.0',
+    ]);
+    events.clear();
+    final hold = await t.startGesture(p);
+    await t.pump(const Duration(milliseconds: 500));
+    await hold.up();
+    expect(events, ['point 120.0', 'right']);
+    events.clear();
+    await t.dragFrom(const Offset(15, 150), const Offset(0, 80));
+    expect(events, isEmpty);
+    events.clear();
+    final drag = await t.startGesture(p);
+    await t.pump(const Duration(milliseconds: 500));
+    await drag.moveBy(const Offset(30, 0));
+    await drag.cancel();
+    expect(events, ['point 120.0', 'down', 'point 150.0', 'up']);
+
+    Future<void> pair(Offset a, Offset b) async {
+      events.clear();
+      final first = await t.startGesture(p);
+      final second = await t.startGesture(p + const Offset(60, 0));
+      await first.moveBy(a);
+      await second.moveBy(b);
+      await first.up();
+      await second.up();
+    }
+
+    await pair(Offset.zero, Offset.zero);
+    expect(events, ['point 150.0', 'right']);
+    await pair(const Offset(-15, 0), const Offset(15, 0));
+    expect(events, ['zoom 1.5']);
+    for (final d in [const Offset(24, 0), const Offset(0, -24)]) {
+      await pair(d, d);
+      expect(events, ['pan']);
+    }
+  });
+
   testWidgets('controller separates clicks, drag, scroll, pinch and swipes',
       (t) async {
     final events = <String>[];
@@ -61,7 +147,7 @@ void main() {
     await pinch.last.moveBy(const Offset(12, 0));
     await pinch.first.moveBy(const Offset(22, 0));
     await finish(pinch);
-    expect(events, ['Ctrl+Add', 'Ctrl+Subtract']);
+    expect(events, isEmpty);
     for (final (count, delta, chord) in [
       (3, const Offset(0, -70), 'Win+Tab'),
       (3, const Offset(0, 70), 'Win+D'),

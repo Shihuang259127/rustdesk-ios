@@ -27,7 +27,7 @@ class IosLiveDictation {
   final _id = ++_nextId;
   final _done = Completer<DictationResult>();
   Timer? _timeout;
-  bool _qwen = false;
+  bool _offline = false;
   String _last = '';
   bool _started = false, _ended = false, _failed = false, _draining = false;
   DictationResult? _release;
@@ -72,8 +72,8 @@ class IosLiveDictation {
         args is! Map ||
         args['id'] != _id) return;
     if (!canSend()) return cancel();
-    if (call.method == 'qwenStarted') {
-      _qwen = true;
+    if (call.method == 'offlineStarted') {
+      _offline = true;
     } else if (call.method == 'liveLevel') {
       final value = args['level'];
       if (value is num && value.isFinite) {
@@ -90,8 +90,8 @@ class IosLiveDictation {
       // Silence may finish recognition before the user has chosen a gesture.
       _ended = true;
       _failed = args['error'] == true;
-      if (_qwen) {
-        // Apple previews never authorize a write. Qwen delivers the final
+      if (_offline) {
+        // Apple previews never authorize a write. The offline engine delivers the final
         // transcript and completion together, including an empty result.
         final text = args['text'];
         final finalText = text is String
@@ -135,7 +135,7 @@ class IosLiveDictation {
       }
 
       _timeout = Timer(
-          _qwen
+          _offline
               ? const Duration(seconds: 45)
               : const Duration(milliseconds: 1500),
           interrupted);

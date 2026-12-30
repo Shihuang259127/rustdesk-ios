@@ -20,6 +20,7 @@ version: 1.5.5+73
 
 environment:
   sdk: '^3.1.0'
+  flutter: '>=3.44.4'
 
 dependencies:
   flutter:
@@ -112,13 +113,13 @@ dependencies:
   pull_down_button: ^0.9.3
   device_info_plus: ^9.1.0
   qr_flutter: ^4.1.0
-  extended_text: 14.0.0
+  extended_text: 15.0.2
   xterm:
     git:
       url: https://github.com/rustdesk-org/xterm.dart
       ref: 748de2261d03a402ff6d7b753cda22c136ef79b4
   sqflite: 2.2.0
-  google_fonts: ^6.2.1
+  google_fonts: ^8.1.0
   vector_math: ^2.1.4
 
 dev_dependencies:
@@ -154,6 +155,8 @@ flutter_icons:
 
 # The following section is specific to Flutter.
 flutter:
+  config:
+    enable-swift-package-manager: false
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in
   # the material Icons class.

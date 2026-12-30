@@ -2561,6 +2561,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::FollowCurrentDisplay(d_idx)) => {
                         self.handler.set_current_display(d_idx);
                     }
+                    #[cfg(target_os = "ios")]
+                    Some(misc::Union::WindowsLocked(locked)) => {
+                        self.handler.set_windows_locked(locked);
+                    }
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {

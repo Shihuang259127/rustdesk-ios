@@ -250,10 +250,14 @@ enum RenderType {
     Texture,
 }
 
+#[cfg(target_os = "ios")]
+#[path = "ios_unlock.rs"]
+mod ios_unlock;
+
 #[derive(Clone)]
 pub struct FlutterHandler {
     #[cfg(target_os = "ios")]
-    pub(crate) unlock_identity: Arc<RwLock<Option<String>>>,
+    pub(crate) unlock_identity: Arc<RwLock<Option<ios_unlock::UnlockIdentity>>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) mcp: Arc<crate::flutter_mcp::ConnectionInput>,
     // ui session id -> display handler data
@@ -575,6 +579,26 @@ impl SessionHandler {
 }
 
 impl FlutterHandler {
+    #[cfg(target_os = "ios")]
+    fn report_windows_lock(&self, locked: bool, initial: bool) {
+        let ticket = self
+            .unlock_identity
+            .write()
+            .unwrap()
+            .as_mut()
+            .and_then(|id| id.transition(locked));
+        if let Some(ticket) = ticket {
+            self.push_event(
+                "windows_lock",
+                &[
+                    ("ticket", ticket.as_str()),
+                    ("initial", if initial { "1" } else { "0" }),
+                ],
+                &[],
+            );
+        }
+    }
+
     /// Push an event to all the event queues.
     /// An event is stored as json in the event queues.
     ///
@@ -750,7 +774,7 @@ impl InvokeUiSession for FlutterHandler {
     fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str) {
         #[cfg(target_os = "ios")]
         {
-            *self.unlock_identity.write().unwrap() = is_secured.then(String::new);
+            *self.unlock_identity.write().unwrap() = is_secured.then(Default::default);
         }
         // Recorded while the MCP server is off as well, so that the record is current once the
         // server is on. Without it only the session's window would refuse an unverified peer.
@@ -770,7 +794,7 @@ impl InvokeUiSession for FlutterHandler {
     fn set_fingerprint(&self, fingerprint: String) {
         #[cfg(target_os = "ios")]
         if let Some(identity) = self.unlock_identity.write().unwrap().as_mut() {
-            *identity = fingerprint.clone();
+            identity.fingerprint = fingerprint.clone();
         }
         self.push_event("fingerprint", &[("fingerprint", &fingerprint)], &[]);
     }
@@ -925,6 +949,13 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     fn set_peer_info(&self, pi: &PeerInfo) {
+        #[cfg(target_os = "ios")]
+        if let Some(locked) = serde_json::from_str::<serde_json::Value>(&pi.platform_additions)
+            .ok()
+            .and_then(|v| v.get("windows_locked")?.as_bool())
+        {
+            self.report_windows_lock(locked, true);
+        }
         let displays = Self::make_displays_msg(&pi.displays);
         let mut features: HashMap<&str, bool> = Default::default();
         for ref f in pi.features.iter() {
@@ -973,6 +1004,11 @@ impl InvokeUiSession for FlutterHandler {
             &[("displays", &Self::make_displays_msg(displays))],
             &[],
         );
+    }
+
+    #[cfg(target_os = "ios")]
+    fn set_windows_locked(&self, locked: bool) {
+        self.report_windows_lock(locked, false);
     }
 
     fn set_platform_additions(&self, data: &str) {
@@ -1987,6 +2023,30 @@ fn session_send_touch_event(
     command: bool,
 ) {
     match v.get("t").and_then(|t| t.as_str()) {
+        #[cfg(target_os = "ios")]
+        Some("native") => {
+            let Ok((id, phase, x, y, display)) =
+                serde_json::from_value::<(u32, u32, i32, i32, u32)>(v["v"].clone())
+            else {
+                return;
+            };
+            if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+                let mut touch = TouchEvent::new();
+                touch.set_native_contact(NativeContact {
+                    id,
+                    phase,
+                    x,
+                    y,
+                    display,
+                    ..Default::default()
+                });
+                let mut event = PointerDeviceEvent::new();
+                event.set_touch_event(touch);
+                crate::client::send_pointer_device_event(
+                    event, false, false, false, false, session.as_ref(),
+                );
+            }
+        }
         Some("scale") => session_send_touch_scale(session_id, v, alt, ctrl, shift, command),
         Some(pan_event) => {
             session_send_touch_pan(session_id, v, pan_event, alt, ctrl, shift, command)
@@ -2340,6 +2400,15 @@ pub mod sessions {
                     s.next_rgba(value[0] as usize);
 
                     if !is_desktop {
+                        // iOS uses RGBA, so switch_display already sent CaptureDisplays.
+                        // Request a keyframe if another viewer keeps this source active.
+                        #[cfg(target_os = "ios")]
+                        if crate::common::is_support_multi_ui_session(
+                            &s.ui_handler.peer_info.read().unwrap().version,
+                        ) {
+                            s.refresh_video(value[0]);
+                        }
+                        #[cfg(not(target_os = "ios"))]
                         s.capture_displays(vec![], vec![], value);
                     } else {
                         // Check if other displays are needed.

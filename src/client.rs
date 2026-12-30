@@ -93,6 +93,7 @@ use crate::ui_session_interface::SessionPermissionConfig;
 
 pub use super::lang::*;
 
+mod cellular;
 mod login_method;
 
 #[cfg(not(target_os = "linux"))]
@@ -390,7 +391,18 @@ impl Client {
         debug_assert!(peer == interface.get_id());
         interface.update_direct(None);
         interface.update_received(false);
-        match Self::_start(peer, key, token, conn_type, interface.clone()).await {
+        let plan = if cfg!(target_os = "ios")
+            && conn_type == ConnType::DEFAULT_CONN
+            && !interface.is_force_relay()
+            && !interface.is_policy_relay()
+            && !hbb_common::is_ip_str(peer)
+            && !hbb_common::is_domain_port_str(peer)
+        {
+            cellular::Plan::for_peer(peer)
+        } else {
+            cellular::Plan::default()
+        };
+        match Self::_start(peer, key, token, conn_type, interface.clone(), plan).await {
             Err(err) => {
                 let err_str = err.to_string();
                 if err_str.starts_with("Failed") {
@@ -400,8 +412,9 @@ impl Client {
                 }
             }
             Ok(x) => {
+                plan.remember(peer, x.0 .1);
                 // Set x.2 to true only in the connect() function to indicate that direct_failures needs to be updated; everywhere else it should be set to false.
-                if x.2 {
+                if x.2 && !plan.is_cellular_attempt() {
                     let direct_failures = interface.get_lch().read().unwrap().direct_failures;
                     let direct = x.0 .1;
                     if !interface.is_force_relay() && (direct_failures == 0) != direct {
@@ -422,6 +435,7 @@ impl Client {
         token: &str,
         conn_type: ConnType,
         interface: impl Interface,
+        plan: cellular::Plan,
     ) -> ResultType<(
         (
             Stream,
@@ -540,6 +554,9 @@ impl Client {
             None
         };
         let has_webrtc_offerer = webrtc_offerer.is_some();
+        let separate_tcp = !interface.is_force_relay()
+            && (udp.0.is_some() || has_webrtc_offerer)
+            && tcp_punch_allowed();
         let fut = Self::_start_inner(
             peer.to_owned(),
             key.to_owned(),
@@ -553,14 +570,12 @@ impl Client {
             rendezvous_server.clone(),
             servers.clone(),
             contained,
+            plan.for_primary(separate_tcp),
         );
         // The fallback request exists only to carry a TCP punch, so it is pointless once TCP
         // punch is off — it would reach `connect()` with nothing to try and just open a second
         // relay.
-        if interface.is_force_relay()
-            || (udp.0.is_none() && !has_webrtc_offerer)
-            || !tcp_punch_allowed()
-        {
+        if !separate_tcp {
             return fut.await;
         }
         let preferred_fut = fut.boxed();
@@ -581,13 +596,14 @@ impl Client {
             rendezvous_server,
             servers,
             contained,
+            plan,
         )
         .boxed();
         if has_webrtc_offerer {
             return race_transports_prefer_webrtc(
                 preferred_fut,
                 vec![fallback_fut],
-                Self::relay_fallback_delay_ms(),
+                plan.window(Self::relay_fallback_delay_ms()),
                 |result| result.0 .1,
             )
             .await;
@@ -807,6 +823,7 @@ impl Client {
         mut rendezvous_server: String,
         servers: Vec<String>,
         contained: bool,
+        plan: cellular::Plan,
     ) -> ResultType<(
         (
             Stream,
@@ -1180,7 +1197,7 @@ impl Client {
                                 race_transports_prefer_webrtc(
                                     webrtc_fut,
                                     connect_futures,
-                                    Self::relay_fallback_delay_ms(),
+                                    plan.window(Self::relay_fallback_delay_ms()),
                                     |result| result.3,
                                 )
                                 .await
@@ -1388,6 +1405,7 @@ impl Client {
                 webrtc_bridge_stop,
                 allow_tcp_punch,
                 &punch_type,
+                plan,
             )
             .await?,
             (feedback, rendezvous_server),
@@ -1417,6 +1435,7 @@ impl Client {
         webrtc_bridge_stop: Option<oneshot::Sender<()>>,
         allow_tcp_punch: bool,
         punch_type: &str,
+        plan: cellular::Plan,
     ) -> ResultType<(
         Stream,
         bool,
@@ -1518,6 +1537,40 @@ impl Client {
                 }
                 .boxed()
             });
+        // Only the offer-less TCP leg (or the sole leg when TCP is disabled)
+        // starts an early relay. Leave the ICE timeout and authentication intact.
+        let early_relay = plan.start_parallel_relay()
+            && !is_local
+            && !relay_server.is_empty()
+            && (!direct_futures.is_empty() || webrtc_fut.is_some());
+        if early_relay {
+            let switch_code = interface.get_switch_code();
+            let secure = !signed_id_pk.is_empty();
+            direct_futures.push(
+                async move {
+                    let delay = plan.delays().0;
+                    if delay > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                    }
+                    if !plan.active() {
+                        bail!("Cellular path changed");
+                    }
+                    let conn = Self::request_relay(
+                        peer_id,
+                        relay_server.to_owned(),
+                        rendezvous_server,
+                        secure,
+                        key,
+                        token,
+                        conn_type,
+                        &switch_code,
+                    )
+                    .await?;
+                    Ok((conn, None, "Relay", false))
+                }
+                .boxed(),
+            );
+        }
         // Prefer P2P: a direct result wins outright, a relayed WebRTC (TURN) is held for the
         // window so a direct punch can still land. Falls back to plain select_ok when only one
         // kind is present.
@@ -1526,7 +1579,7 @@ impl Client {
                 race_transports_prefer_webrtc(
                     webrtc_fut,
                     direct_futures,
-                    Self::relay_fallback_delay_ms(),
+                    plan.window(Self::relay_fallback_delay_ms()),
                     |r| r.3,
                 )
                 .await
@@ -1550,6 +1603,12 @@ impl Client {
         // the relay requirement, and under ws-forced relay a direct full-ICE connection is the
         // preferred outcome, not a violation.
         if (interface.is_force_relay() && typ != "WebRTC") || conn.is_err() {
+            if early_relay && plan.active() {
+                if let Err(e) = &conn {
+                    interface.update_direct(Some(false));
+                    bail!("Failed to connect via relay server: {}", e);
+                }
+            }
             if !relay_server.is_empty() {
                 let switch_code = interface.get_switch_code();
                 conn = Self::request_relay(
@@ -3233,6 +3292,9 @@ impl LoginConfigHandler {
     // `toggle_option()` is only called in a session.
     // Custom client advanced settings will not effect this function.
     pub fn toggle_option(&mut self, name: String) -> Option<Message> {
+        if name == "show-remote-cursor" && self.sync_windows_cursor() {
+            return None;
+        }
         let mut option = OptionMessage::default();
         let mut config = self.load_config();
         #[cfg(target_os = "ios")]
@@ -3515,6 +3577,17 @@ impl LoginConfigHandler {
         }
     }
 
+    // The shared cursor belongs to this session, not to the saved peer
+    // settings. Leaving view-only mode must keep the subscription active.
+    pub(crate) fn sync_windows_cursor(&self) -> bool {
+        cfg!(target_os = "ios")
+            && self.conn_type == ConnType::DEFAULT_CONN
+            && self
+                .peer_info
+                .as_ref()
+                .is_some_and(|pi| pi.platform == crate::common::PLATFORM_WINDOWS)
+    }
+
     /// Get the status of a toggle option.
     ///
     /// # Arguments
@@ -3526,7 +3599,7 @@ impl LoginConfigHandler {
     // Custom client advanced settings will not effect this function.
     pub fn get_toggle_option(&self, name: &str) -> bool {
         if name == "show-remote-cursor" {
-            self.config.show_remote_cursor.v
+            self.sync_windows_cursor() || self.config.show_remote_cursor.v
         } else if name == "lock-after-session-end" {
             self.config.lock_after_session_end.v
         } else if name == keys::OPTION_TERMINAL_PERSISTENT {
@@ -3883,8 +3956,12 @@ impl LoginConfigHandler {
             })
             .collect::<Vec<_>>()
             .join(" ");
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let my_platform = hbb_common::whoami::platform().to_string();
+        // whoami 1.6 reports "Unknown: iOS". Windows negotiates lock
+        // notifications and native touch using the canonical platform name.
+        #[cfg(target_os = "ios")]
+        let my_platform = hbb_common::whoami::Platform::Ios.to_string();
         #[cfg(target_os = "android")]
         let my_platform = "Android".into();
         let hwid = if self.get_option("trust-this-device") == "Y" {
@@ -3903,6 +3980,9 @@ impl LoginConfigHandler {
             Default::default()
         };
         let mut lr = LoginRequest {
+            #[cfg(target_os = "ios")]
+            watch_windows_lock: self.conn_type == ConnType::DEFAULT_CONN
+                && self.get_option("ios-biometric-unlock") == "Y",
             username: pure_id,
             password: password.into(),
             my_id,

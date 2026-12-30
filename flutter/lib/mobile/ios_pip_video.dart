@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../common.dart';
@@ -17,8 +19,33 @@ class IosPipVideo {
   bool get paused => _hidden || _controller;
   int? _pausedDisplay;
   Future<void> _pending = Future.value();
+  Timer? _frameCheck;
+
+  // A static desktop can legitimately stay unchanged. Probe only after input
+  // that could change the page, never on every pointer move or while idle.
+  void checkAfterInput(FFI ffi, bool Function() active) {
+    if (paused || _frameCheck?.isActive == true) return;
+    final frame = ffi.imageModel.image;
+    final display = ffi.ffiModel.pi.currentDisplay;
+    if (frame == null) return;
+    _frameCheck = Timer(const Duration(milliseconds: 1200), () async {
+      if (paused ||
+          ffi.closed ||
+          !active() ||
+          display != ffi.ffiModel.pi.currentDisplay ||
+          !identical(frame, ffi.imageModel.image)) return;
+      _frameCheck = Timer(const Duration(seconds: 5), () {});
+      // Switching displays also moves the cursor on some peers.
+      try {
+        await sessionRefreshVideo(ffi.sessionId, ffi.ffiModel.pi);
+      } catch (error) {
+        debugPrint('iOS frame refresh: $error');
+      }
+    });
+  }
 
   void reset() {
+    _frameCheck?.cancel();
     _token = ++_nextToken;
     _hidden = false;
     _controller = false;

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter_hbb/common.dart' show SessionID;
 import 'package:flutter_hbb/consts.dart';
@@ -10,7 +11,14 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
 
+class _Frames extends Fake implements ImageModel {
+  @override
+  ui.Image? image;
+}
+
 class _Session extends Fake implements FFI {
+  @override
+  final _Frames imageModel = _Frames();
   @override
   final SessionID sessionId = const Uuid().v4obj();
   @override
@@ -59,6 +67,30 @@ void main() {
       ..displays.addAll([Display(), Display()])
       ..currentDisplay = 1;
     video = IosPipVideo();
+  });
+
+  testWidgets('locked input only restores a stalled active display', (t) async {
+    final first = (await t.runAsync(() => createTestImage()))!;
+    final second = first.clone();
+    addTearDown(first.dispose);
+    addTearDown(second.dispose);
+    session.imageModel.image = first;
+    video.checkAfterInput(session, () => true);
+    session.imageModel.image = second;
+    await t.pump(const Duration(seconds: 2));
+    video.checkAfterInput(session, () => false);
+    await t.pump(const Duration(seconds: 2));
+    expect(bridge.calls, isEmpty);
+    video.checkAfterInput(session, () => true);
+    await t.pump(const Duration(seconds: 2));
+    video.checkAfterInput(session, () => true);
+    await t.pump(const Duration(seconds: 2));
+    expect(bridge.calls, ['refresh 1']);
+    video.reset();
+    video.checkAfterInput(session, () => true);
+    video.reset();
+    await t.pump(const Duration(seconds: 2));
+    expect(bridge.calls, hasLength(1));
   });
 
   test('controller keeps video paused across background and resume', () async {

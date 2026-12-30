@@ -12,9 +12,6 @@
 	<string>使用手机麦克风将你的语音转为可编辑文字。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>在本机听写，确认后将文字输入远程电脑。</string>
-	<!-- Flutter 3.24.5: avoid corrupted glyphs after reconnecting on iOS. -->
-	<key>FLTEnableImpeller</key>
-	<false/>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

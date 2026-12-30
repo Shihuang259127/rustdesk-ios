@@ -1042,8 +1042,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     Padding(
                       padding: const EdgeInsets.all(16),
                       child: Text(zh
-                          ? '双击并拖动可选中文字或移动文件。双指轻点右键，滑动滚动，捏合缩放。三指上滑打开任务视图，下滑显示桌面，左右切换应用。四指左右切换虚拟桌面。'
-                          : 'Double-tap and drag to select. Two fingers to right-click, scroll or pinch. Swipe three fingers up for Task View, down for desktop or sideways for apps. Swipe four sideways for virtual desktops.'),
+                          ? '双击并拖动可选中文字或移动文件。双指轻点右键，滑动滚动。三指上滑打开任务视图，下滑显示桌面，左右切换应用。四指左右切换虚拟桌面。'
+                          : 'Double-tap and drag to select. Two fingers to right-click or scroll. Swipe three fingers up for Task View, down for desktop or sideways for apps. Swipe four sideways for virtual desktops.'),
                     ),
                   ],
                 )));

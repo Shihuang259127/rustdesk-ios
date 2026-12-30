@@ -209,6 +209,7 @@ class FfiModel with ChangeNotifier {
   RxBool waitForImageDialogShow = true.obs;
   Timer? waitForImageTimer;
   RxBool waitForFirstImage = true.obs;
+  void Function(String ticket, bool initial)? onWindowsLock;
   bool isRefreshing = false;
 
   Timer? timerScreenshot;
@@ -429,6 +430,8 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'peer_info') {
         mcpPendingStatus = null;
         handlePeerInfo(evt, peerId, false);
+      } else if (name == 'windows_lock') {
+        onWindowsLock?.call(evt['ticket'] as String, evt['initial'] == '1');
       } else if (name == 'sync_peer_info') {
         handleSyncPeerInfo(evt, sessionId, peerId);
       } else if (name == 'sync_platform_additions') {
@@ -879,18 +882,27 @@ class FfiModel with ChangeNotifier {
   }
 
   Future<void> updateCurDisplay(SessionID sessionId,
-      {updateCursorPos = false}) async {
+      {updateCursorPos = false, bool fitMobile = false}) async {
     final newRect = displaysRect();
     if (newRect == null) {
       return;
     }
-    if (newRect != _rect) {
-      if (newRect.left != _rect?.left || newRect.top != _rect?.top) {
+    if (fitMobile || newRect != _rect) {
+      if (fitMobile && updateCursorPos && !newRect.isEmpty) {
+        parent.target?.cursorModel
+            ._restoreMonitorPosition(pi.currentDisplay, newRect);
+      } else if (newRect.left != _rect?.left || newRect.top != _rect?.top) {
         parent.target?.cursorModel.updateDisplayOrigin(
             newRect.left, newRect.top,
-            updateCursorPos: updateCursorPos);
+            updateCursorPos: !fitMobile && updateCursorPos);
       }
       _rect = newRect;
+      if (fitMobile) {
+        // Fit from known monitor geometry immediately, even for equal-sized screens.
+        _updateSessionWidthHeight(sessionId);
+        await parent.target?.canvasModel.fitMobileWindow();
+        return;
+      }
       // Await updateViewStyle to ensure view geometry is fully updated before
       // updating pointer lock center. This prevents stale center calculations.
       await parent.target?.canvasModel
@@ -1541,7 +1553,7 @@ class FfiModel with ChangeNotifier {
       } else {
         final optSession = await bind.sessionGetOption(
             sessionId: sessionId, arg: kOptionTouchMode);
-        _touchMode = optSession != '';
+        _touchMode = isIOS ? optSession != 'N' : optSession != '';
       }
     }
     if (isMobile) {
@@ -1611,9 +1623,12 @@ class FfiModel with ChangeNotifier {
     }
     if (connType == ConnType.defaultConn || connType == ConnType.viewCamera) {
       final platformAdditions = evt['platform_additions'];
+      // Only negotiate native input from this connection's live peer info.
+      _pi.platformAdditions.remove('native_touch_v1');
       if (platformAdditions != null && platformAdditions != '') {
         try {
           _pi.platformAdditions = json.decode(platformAdditions);
+          if (isCache) _pi.platformAdditions.remove('native_touch_v1');
         } catch (e) {
           debugPrint('Failed to decode platformAdditions $e');
         }
@@ -1923,9 +1938,19 @@ class FfiModel with ChangeNotifier {
   // Directly switch to the new display without waiting for the response.
   switchToNewDisplay(int display, SessionID sessionId, String peerId,
       {bool updateCursorPos = false}) {
-    // no need to wait for the response
+    final fitMobile = display != pi.currentDisplay &&
+        display >= 0 &&
+        display < pi.displays.length &&
+        (isIOS || parent.target?.canvasModel._mobileViewport != null);
+    final moveCursor = updateCursorPos && !viewOnly && keyboard;
+    if (fitMobile && moveCursor) {
+      parent.target?.cursorModel
+          ._rememberMonitorPosition(pi.currentDisplay, _rect);
+    }
     pi.currentDisplay = display;
-    updateCurDisplay(sessionId, updateCursorPos: updateCursorPos);
+    updateCurDisplay(sessionId,
+        updateCursorPos: fitMobile ? moveCursor : updateCursorPos,
+        fitMobile: fitMobile);
     try {
       CurrentDisplayState.find(peerId).value = display;
     } catch (e) {
@@ -2968,6 +2993,21 @@ class CanvasModel with ChangeNotifier {
     notifyListeners();
   }
 
+  void panMobileCanvas(Offset delta) {
+    if (_locked) return;
+    final viewport = getSize();
+    if (viewport.isEmpty) return;
+    // Only pan axes with hidden content. Keep the existing fit/IME alignment.
+    double bounded(double origin, double shift, double gap) => gap < 0
+        ? (origin + shift).clamp(gap, 0.0).toDouble()
+        : origin.clamp(0.0, gap).toDouble();
+    final x = bounded(_x, delta.dx, viewport.width - getDisplayWidth() * _scale);
+    final y = bounded(_y, delta.dy, viewport.height - getDisplayHeight() * _scale);
+    if (x == _x && y == _y) return;
+    isMobileCanvasChanged = true;
+    update(x, y, _scale);
+  }
+
   panX(double dx) {
     if (_locked) return;
     _x += dx;
@@ -2993,6 +3033,19 @@ class CanvasModel with ChangeNotifier {
       isMobileCanvasChanged = true;
     }
     notifyListeners();
+  }
+
+  void zoomMobileCanvas(double factor, Offset center, Offset movement,
+      {bool freePan = false}) {
+    if (_locked) return;
+    if (factor != 1) updateScale(factor, center - movement);
+    if (freePan) {
+      // Mouse mode can move even a fitted desktop into the letterbox area.
+      isMobileCanvasChanged = true;
+      update(_x + movement.dx, _y + movement.dy, _scale);
+      return;
+    }
+    panMobileCanvas(movement);
   }
 
   // mobile only
@@ -3627,8 +3680,29 @@ class CursorModel with ChangeNotifier {
     notifyListeners();
   }
 
+  void _followMobileCursor() {
+    final canvas = parent.target?.canvasModel;
+    if (canvas == null || canvas.locked) return;
+    final size = canvas.getSize();
+    if (size.isEmpty) return;
+    // Shift only the distance past the inset, using the actual canvas zoom
+    // rather than the touchpad's independent pointer gain.
+    double shift(double position, double extent) {
+      final inset = min(32.0, extent * .1);
+      return position.clamp(inset, extent - inset) - position;
+    }
+
+    final delta = Offset(
+      shift(canvas.x + x * canvas.scale, size.width),
+      shift(canvas.y + canvas.getAdjustY() + y * canvas.scale, size.height),
+    );
+    if (delta != Offset.zero) canvas.panMobileCanvas(delta);
+  }
+
   updatePan(Offset delta, Offset localPosition, bool touchMode,
-      {bool fullDisplay = false}) async {
+      {bool fullDisplay = false,
+      bool visibleCanvas = false,
+      int pointerSpeed = 100}) async {
     if (touchMode) {
       await _handleTouchMode(delta, localPosition);
       return;
@@ -3646,8 +3720,25 @@ class CursorModel with ChangeNotifier {
       _x = displayRect.center.dx;
       _y = displayRect.center.dy;
     }
-    // Controller gain is independent of the hidden canvas zoom.
-    final scale = fullDisplay ? 0.5 : (parent.target?.canvasModel.scale ?? 1.0);
+    final canvas = parent.target?.canvasModel;
+    var scale = canvas?.scale ?? 1.0;
+    if (fullDisplay) {
+      final speed = pointerSpeed.clamp(25, 200) / 100;
+      final maxGain = max(4.0, (displayRect?.size.longestSide ?? 0) / 200);
+      final gain = speed <= 1 ? 2 * speed : 2 + (speed - 1) * (maxGain - 2);
+      scale = 1 / gain;
+      // Keep the same on-screen travel as at fit-to-window. A screenless
+      // controller must not inherit the zoom of its hidden desktop.
+      if (visibleCanvas && canvas != null && displayRect != null &&
+          !displayRect.isEmpty && canvas.scale > 0) {
+        final size = canvas.getSize();
+        if (!size.isEmpty) {
+          final fit = min(size.width / displayRect.width,
+              size.height / displayRect.height);
+          scale *= max(1.0, canvas.scale / fit);
+        }
+      }
+    }
     dx /= scale;
     dy /= scale;
     final r =
@@ -3730,6 +3821,7 @@ class CursorModel with ChangeNotifier {
     if (tryMoveCanvasY && dy != 0) {
       parent.target?.canvasModel.panY(-dy * scale);
     }
+    if (fullDisplay && visibleCanvas) _followMobileCursor();
 
     parent.target?.inputModel.moveMouse(_x, _y);
     notifyListeners();
@@ -4108,6 +4200,27 @@ class CursorModel with ChangeNotifier {
     notifyListeners();
   }
 
+  // Store fractions so a resolution or desktop origin change keeps the same spot.
+  final _monitorPositions = <int, Offset>{};
+
+  void _rememberMonitorPosition(int display, Rect? bounds) {
+    if (display < 0 || bounds == null || !bounds.contains(offset)) return;
+    _monitorPositions[display] = Offset(
+      (_x - bounds.left) / bounds.width,
+      (_y - bounds.top) / bounds.height,
+    );
+  }
+
+  void _restoreMonitorPosition(int display, Rect bounds) {
+    final position = _monitorPositions[display] ?? const Offset(.5, .5);
+    _x = bounds.left +
+        min((position.dx * bounds.width).roundToDouble(), bounds.width - 1);
+    _y = bounds.top +
+        min((position.dy * bounds.height).roundToDouble(), bounds.height - 1);
+    updateDisplayOrigin(bounds.left, bounds.top, updateCursorPos: false);
+    parent.target?.inputModel.moveMouse(_x, _y);
+  }
+
   updateDisplayOrigin(double x, double y, {updateCursorPos = true}) {
     _displayOriginX = x;
     _displayOriginY = y;
@@ -4132,7 +4245,8 @@ class CursorModel with ChangeNotifier {
 
   clear() {
     _x = -10000;
-    _x = -10000;
+    _y = -10000;
+    _monitorPositions.clear();
     _image = null;
     _firstUpdateMouseTime = null;
     gotMouseControl = true;
@@ -4933,8 +5047,20 @@ Future<void> initializeCursorAndCanvas(FFI ffi) async {
     currentDisplay = p['currentDisplay'];
   }
   if (p == null || currentDisplay != ffi.ffiModel.pi.currentDisplay) {
+    final bounds = ffi.ffiModel.rect;
+    final preserveCursor = isIOS || ffi.canvasModel._mobileViewport != null;
+    if (preserveCursor &&
+        bounds != null &&
+        !bounds.isEmpty &&
+        ffi.cursorModel.offset == const Offset(-10000, -10000)) {
+      // Seed local touchpad coordinates only until the host reports its position.
+      ffi.cursorModel._x = bounds.center.dx;
+      ffi.cursorModel._y = bounds.center.dy;
+    }
     ffi.cursorModel.updateDisplayOrigin(
-        ffi.ffiModel.rect?.left ?? 0, ffi.ffiModel.rect?.top ?? 0);
+        bounds?.left ?? 0, bounds?.top ?? 0,
+        // First frames also arrive after reconnect. Preserve the host cursor.
+        updateCursorPos: !preserveCursor);
     return;
   }
   double xCursor = p['xCursor'];

@@ -88,12 +88,12 @@ class _ConnectionPageState extends State<ConnectionPage> {
     if (iosLayout) {
       final size = MediaQuery.sizeOf(context);
       final landscape = size.width > size.height;
-      final tablet = iosTabletLandscape(context);
+      final sidebar = iosSidebarLayout(context);
       final compact =
           size.height < 500 || MediaQuery.viewInsetsOf(context).bottom > 0;
       final minHeight = landscape ? 170.0 : (compact ? 270.0 : 380.0);
       final field =
-          _buildRemoteIDTextField(landscape: landscape, tablet: tablet);
+          _buildRemoteIDTextField(landscape: landscape, sidebar: sidebar);
       return LayoutBuilder(builder: (context, box) {
         return Center(
           child: ConstrainedBox(
@@ -102,7 +102,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
             child: SingleChildScrollView(
               child: SizedBox(
                 height: box.maxHeight < minHeight ? minHeight : box.maxHeight,
-                child: tablet
+                child: sidebar
                     ? PeerTabPage.tablet(
                         sidebarTitle: iosHomeTitle(),
                         sidebarFooter: ListTile(
@@ -209,7 +209,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// UI for the remote ID TextField.
   /// Search for a peer and connect to it if the id exists.
   Widget _buildRemoteIDTextField(
-      {bool landscape = false, bool tablet = false}) {
+      {bool landscape = false, bool sidebar = false}) {
     final field = RawAutocomplete<Peer>(
       optionsBuilder: (TextEditingValue textEditingValue) {
         // On iOS the device cards below the field already provide this list.
@@ -387,7 +387,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
               landscape: landscape,
               scan:
                   landscape && !bind.isDisableSettings() ? ScanButton() : null,
-              trailing: landscape && !tablet
+              trailing: landscape && !sidebar
                   ? IconButton(
                       tooltip: translate('Settings'),
                       icon: const Icon(Icons.settings_outlined),

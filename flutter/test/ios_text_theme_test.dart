@@ -3,7 +3,8 @@ import 'package:flutter_hbb/common.dart' show MyTheme;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('Chinese iOS keeps one primary face across route and IME changes',
+  testWidgets(
+      'Chinese iOS keeps system weights and Chinese fallbacks across route and IME changes',
       (tester) async {
     tester.platformDispatcher.localeTestValue = const Locale('zh', 'CN');
     addTearDown(tester.platformDispatcher.clearLocaleTestValue);
@@ -32,9 +33,13 @@ void main() {
       await tester.pumpAndSettle();
       final text = tester.widget<RichText>(find.descendant(
           of: find.text(label), matching: find.byType(RichText)));
-      expect(text.text.style?.fontFamily, 'NotoSansSC');
+      expect(text.text.style?.fontWeight, FontWeight.w600);
       final field = tester.widget<EditableText>(find.byType(EditableText));
-      expect(field.style.fontFamily, 'NotoSansSC');
+      for (final style in [text.text.style!, field.style]) {
+        expect(style.fontFamily, startsWith('CupertinoSystem'));
+        expect(style.fontFamilyFallback,
+            const ['PingFang SC', 'PingFang TC', 'NotoSansSC']);
+      }
       expect(field.controller.text, '123 456 789');
       tester.platformDispatcher.localeTestValue = const Locale('zh', 'CN');
     }

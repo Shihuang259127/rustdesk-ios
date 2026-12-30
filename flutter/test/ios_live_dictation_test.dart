@@ -60,13 +60,13 @@ void main() {
         (_) {});
   }
 
-  testWidgets('Qwen can finish after the Apple callback deadline', (t) async {
+  testWidgets('Offline recognition can finish after the Apple callback deadline', (t) async {
     final done = start();
     await t.pump();
     await messenger.handlePlatformMessage(
         remoteChannel.name,
         const StandardMethodCodec().encodeMethodCall(
-            MethodCall('qwenStarted', {'id': id})),
+            MethodCall('offlineStarted', {'id': id})),
         (_) {});
     unawaited(voice.finish());
     await t.pump(const Duration(seconds: 3));
@@ -76,14 +76,14 @@ void main() {
     expect(sent, ['千问']);
   });
 
-  testWidgets('Apple previews locally and only the Qwen final is sent',
+  testWidgets('Apple previews locally and only the offline final is sent',
       (t) async {
     final done = start();
     await t.pump();
     await messenger.handlePlatformMessage(
         remoteChannel.name,
         const StandardMethodCodec().encodeMethodCall(
-            MethodCall('qwenStarted', {'id': id})), (_) {});
+            MethodCall('offlineStarted', {'id': id})), (_) {});
     await t.pumpWidget(MaterialApp(home: IosVoicePanel(
         slide: VoiceSlide.listen, level: voice.level, transcript: voice.transcript,
         started: true, finishing: false)));
@@ -105,13 +105,13 @@ void main() {
   });
 
   for (final scenario in ['empty', 'error', 'timeout', 'discard', 'edit']) {
-    testWidgets('Qwen $scenario never sends the Apple preview', (t) async {
+    testWidgets('Offline $scenario never sends the Apple preview', (t) async {
       final done = start();
       await t.pump();
       await messenger.handlePlatformMessage(
           remoteChannel.name,
           const StandardMethodCodec().encodeMethodCall(
-              MethodCall('qwenStarted', {'id': id})),
+              MethodCall('offlineStarted', {'id': id})),
           (_) {});
       await event(text: '苹果草稿');
       unawaited(voice.finish(

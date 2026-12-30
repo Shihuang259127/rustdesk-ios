@@ -183,15 +183,6 @@ class _ManagerState extends State<IosShortcutManager> {
             ] else ...[
               if (!pins.contains(item.id))
                 icon(Icons.add_rounded, zh ? '添加到常用栏' : 'Add to toolbar', () {
-                  if (pins.length >= IosShortcuts.maxPins) {
-                    ScaffoldMessenger.of(context)
-                      ..hideCurrentSnackBar()
-                      ..showSnackBar(SnackBar(
-                          content: Text(zh
-                              ? '最多固定 8 个快捷键'
-                              : 'Limit of 8 pinned shortcuts reached')));
-                    return;
-                  }
                   pins.add(item.id);
                   updatePins();
                 }),
@@ -262,7 +253,7 @@ class _EditorState extends State<_Editor> {
       ? {widget.platform == kPeerPlatformMacOS ? 'Win' : 'Ctrl'}
       : initial!.take(initial!.length - 1).toSet();
   late bool pin = widget.item == null
-      ? widget.book.pins(platform).length < IosShortcuts.maxPins
+      ? true
       : widget.book.pins(platform).contains(widget.item!.id);
   late bool showDesktop =
       widget.book.desktop(platform).contains(widget.item?.id);
@@ -730,16 +721,14 @@ class _DockLayoutSettingsState extends State<DockLayoutSettings> {
                     icon: Icon(
                         selected ? Icons.remove_circle : Icons.add_circle,
                         color: selected ? Colors.red : Colors.green),
-                    onPressed: !selected && slots.length >= IosShortcuts.maxDock
-                        ? null
-                        : () {
-                            if (selected) {
-                              slots.remove(id);
-                            } else {
-                              slots.insert(slots.indexOf('@more'), id);
-                            }
-                            save();
-                          }),
+                    onPressed: () {
+                      if (selected) {
+                        slots.remove(id);
+                      } else {
+                        slots.insert(slots.indexOf('@more'), id);
+                      }
+                      save();
+                    }),
             title:
                 Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: hint != null && hint != item.name
@@ -794,9 +783,8 @@ class _DockLayoutSettingsState extends State<DockLayoutSettings> {
                       onChange: (index) =>
                           setState(() => platform = shortcutPlatforms[index])),
                 const SizedBox(height: 12),
-                IgnorePointer(
-                    child: ExcludeSemantics(
-                        child: SessionDock(
+                ExcludeSemantics(
+                    child: SessionDock(
                   autoHideSeconds: 0,
                   microphoneIndex: slots.indexOf('@voice'),
                   microphone: slots.contains('@voice')
@@ -815,13 +803,13 @@ class _DockLayoutSettingsState extends State<DockLayoutSettings> {
                           onTap: noop
                         )
                   ],
-                ))),
+                )),
                 Padding(
                     padding: const EdgeInsets.fromLTRB(10, 12, 10, 10),
                     child: Text(
                         zh
-                            ? '拖动右侧把手排序，最多 6 项。更多始终保留。'
-                            : 'Drag to reorder up to 6 items. More stays available.',
+                            ? '拖动右侧把手排序，滑动 Dock 查看其他按键。「更多」始终保留。'
+                            : 'Drag to reorder. Scroll for more. More stays available.',
                         style: TextStyle(
                             color: iosSecondary(context), fontSize: 13))),
                 ClipRRect(
@@ -842,13 +830,7 @@ class _DockLayoutSettingsState extends State<DockLayoutSettings> {
                 Padding(
                     padding: const EdgeInsets.fromLTRB(10, 22, 10, 10),
                     child: Text(
-                        slots.length >= IosShortcuts.maxDock
-                            ? (zh
-                                ? '已满，移除一项后可添加'
-                                : 'Remove an item to add another')
-                            : (zh
-                                ? '可添加的操作和快捷键'
-                                : 'Available actions and shortcuts'),
+                        zh ? '可添加的操作和快捷键' : 'Available actions and shortcuts',
                         style: TextStyle(
                             color: iosSecondary(context), fontSize: 14))),
                 ClipRRect(

@@ -13,12 +13,44 @@ export 'ios_design.dart';
 bool get iosLayout =>
     isMobile && !isWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
-bool iosTabletLandscape(BuildContext context) {
+/// Keep the desktop visible through the draft's bottom gradient.
+class SessionViewport extends StatelessWidget {
+  const SessionViewport({super.key, required this.child, this.draft});
+
+  final Widget child;
+  final Widget? draft;
+
+  static double draftHeight(BoxConstraints bounds) =>
+      (bounds.maxHeight * .6).clamp(
+          0.0, bounds.maxWidth >= 480 ? 100.0 : 220.0);
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, bounds) => Stack(
+          fit: StackFit.expand,
+          children: [
+            child,
+            if (draft != null)
+              Align(
+                alignment: Alignment.bottomCenter,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: draftHeight(bounds),
+                  ),
+                  child: draft,
+                ),
+              ),
+          ],
+        ),
+      );
+}
+
+bool iosSidebarLayout(BuildContext context) {
   final size = MediaQuery.sizeOf(context);
   return iosLayout &&
       size.width > size.height &&
-      size.height >= 600 &&
-      size.width >= 850;
+      ((size.height >= 600 && size.width >= 850) ||
+          (size.height < 500 && size.width >= 640));
 }
 
 class ConnectionPanel extends StatelessWidget {
@@ -46,62 +78,63 @@ class ConnectionPanel extends StatelessWidget {
     final narrow = MediaQuery.sizeOf(context).width < 375;
     final fieldRadius = BorderRadius.circular(iosControlRadius);
     final height = landscape && compact ? 46.0 : iosControlHeight;
-    final controls = Row(children: [
-      Expanded(
-          child: Container(
-        height: height,
-        padding: EdgeInsetsDirectional.only(start: narrow ? 8 : 15),
-        decoration: BoxDecoration(
-            color: landscape ? iosCard(context) : iosField(context),
-            borderRadius: fieldRadius,
-            border: Border.all(color: iosSeparator(context), width: .75)),
-        child: Row(children: [
-          if (landscape && !compact) ...[
-            Icon(Icons.computer_rounded, color: iosSecondary(context)),
-            const SizedBox(width: 12),
-          ],
-          Expanded(child: field),
-          clear,
-          if (scan != null) scan!,
-        ]),
-      )),
-      const SizedBox(width: 10),
-      Tooltip(
-          message: connectLabel,
-          child: Opacity(
-            opacity: onConnect == null ? (dark ? .7 : .45) : 1,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                  gradient: dark ? null : iosConnectGradient,
-                  color: dark ? iosPrimary(context) : null,
-                  borderRadius: fieldRadius,
-                  boxShadow: dark
-                      ? null
-                      : const [
-                          BoxShadow(
-                              color: Color(0x243567c9),
-                              blurRadius: 8,
-                              offset: Offset(0, 2)),
-                        ]),
-              child: SizedBox(
-                width: narrow ? 74 : 96,
-                height: height,
-                child: TextButton(
-                  style: TextButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      disabledForegroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(borderRadius: fieldRadius)),
-                  onPressed: onConnect,
-                  child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(connectLabel,
-                          maxLines: 1,
-                          style: const TextStyle(
-                              fontSize: 16, fontWeight: FontWeight.bold))),
-                ),
-              ),
+    final input = Container(
+      height: height,
+      padding: EdgeInsetsDirectional.only(start: narrow ? 8 : 15),
+      decoration: BoxDecoration(
+          color: landscape ? iosCard(context) : iosField(context),
+          borderRadius: fieldRadius,
+          border: Border.all(color: iosSeparator(context), width: .75)),
+      child: Row(children: [
+        if (landscape && !compact) ...[
+          Icon(Icons.computer_rounded, color: iosSecondary(context)),
+          const SizedBox(width: 12),
+        ],
+        Expanded(child: field),
+        clear,
+        if (scan != null) scan!,
+      ]),
+    );
+    final connect = Tooltip(
+      message: connectLabel,
+      child: Opacity(
+        opacity: onConnect == null ? (dark ? .7 : .45) : 1,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+              gradient: dark ? null : iosConnectGradient,
+              color: dark ? iosPrimary(context) : null,
+              borderRadius: fieldRadius,
+              boxShadow: dark
+                  ? null
+                  : const [
+                      BoxShadow(
+                          color: Color(0x243567c9),
+                          blurRadius: 8,
+                          offset: Offset(0, 2)),
+                    ]),
+          child: SizedBox(
+            width: narrow ? 74 : 96,
+            height: height,
+            child: TextButton(
+              style: TextButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  disabledForegroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: fieldRadius)),
+              onPressed: onConnect,
+              child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(connectLabel,
+                      maxLines: 1,
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.bold))),
             ),
-          )),
+          ),
+        ),
+      ));
+    final controls = Row(children: [
+      Expanded(child: input),
+      const SizedBox(width: 10),
+      connect,
       if (landscape && trailing != null) trailing!,
     ]);
     if (landscape) {
@@ -354,7 +387,6 @@ class _CanvasQuickButtonsState extends State<CanvasQuickButtons> {
   final _scroll = [ScrollController(), ScrollController()];
   String? _drag;
   Offset _point = Offset.zero;
-
   @override
   void dispose() {
     for (final controller in _scroll) {
@@ -397,7 +429,7 @@ class _CanvasQuickButtonsState extends State<CanvasQuickButtons> {
                 child: Container(
                   width: 36,
                   height: 36,
-                  decoration: locked
+                  decoration: toggled == true
                       ? null
                       : const BoxDecoration(
                           shape: BoxShape.circle,
@@ -413,24 +445,15 @@ class _CanvasQuickButtonsState extends State<CanvasQuickButtons> {
                                   fit: BoxFit.scaleDown,
                                   child: Text(text,
                                       maxLines: 1,
-                                      style: TextStyle(
+                                      style: const TextStyle(
                                           fontSize: 12,
                                           fontWeight: FontWeight.w600,
-                                          color: locked
-                                              ? Colors.white70
-                                              : Colors.white,
-                                          shadows: locked
-                                              ? const [
-                                                  Shadow(
-                                                      color: Colors.black87,
-                                                      blurRadius: 3)
-                                                ]
-                                              : null)))))
+                                          color: Colors.white)))))
                       : Icon(
                           icon,
                           size: 20,
-                          color: locked ? Colors.white60 : Colors.white,
-                          shadows: locked
+                          color: toggled == true ? Colors.white60 : Colors.white,
+                          shadows: toggled == true
                               ? const [
                                   Shadow(color: Colors.black54, blurRadius: 2)
                                 ]
@@ -583,8 +606,10 @@ typedef DockAction = ({IconData? icon, String label, VoidCallback onTap});
 class SessionViewer extends StatefulWidget {
   const SessionViewer(
       {super.key,
+      this.display = 0,
       required this.child,
       required this.onExit});
+  final int display;
   final Widget child;
   final VoidCallback onExit;
 
@@ -596,6 +621,16 @@ class _SessionViewerState extends State<SessionViewer> {
   final _transform = TransformationController();
   bool _locked = false;
   int _fitRevision = 0;
+
+  @override
+  void didUpdateWidget(SessionViewer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.display != widget.display) {
+      _transform.value = Matrix4.identity();
+      _fitRevision++;
+    }
+  }
+
   bool _controls = false;
   Timer? _hide;
 
@@ -1045,13 +1080,14 @@ class _SessionDockState extends State<SessionDock> {
                   child: LayoutBuilder(builder: (context, box) {
                     final available = vertical ? box.maxHeight : box.maxWidth;
                     final extent = _extent(vertical, available);
+                    final scroll = _count * 44 > extent - 10;
                     return TweenAnimationBuilder<double>(
                       tween: Tween(end: target),
                       duration: reduce
                           ? Duration.zero
                           : const Duration(milliseconds: 340),
                       curve: Curves.easeInOutCubicEmphasized,
-                      child: _buttons(context),
+                      child: _buttons(context, scroll),
                       builder: (context, value, buttons) {
                         final open = reduce ? target : value;
                         final length = _diameter + (extent - _diameter) * open;
@@ -1076,7 +1112,7 @@ class _SessionDockState extends State<SessionDock> {
                             height: vertical ? length : breadth,
                             child: _bar(context, extent, open, buttons!),
                           ),
-                          if (mic != null && open > 0)
+                          if (!scroll && mic != null && open > 0)
                             Positioned(
                               left: vertical
                                   ? (_thickness - micSize) / 2
@@ -1205,17 +1241,23 @@ class _SessionDockState extends State<SessionDock> {
     return mic.wrap(icon);
   }
 
-  Widget _buttons(BuildContext context) => Material(
+  Widget _buttons(BuildContext context, bool scroll) {
+    final axis = vertical ? Axis.vertical : Axis.horizontal;
+    final microphone = scroll && widget.microphone != null
+        ? Expanded(child: Center(child: SizedBox.square(
+            dimension: _diameter, child: _voice(widget.microphone!))))
+        : const Spacer();
+    final buttons = Material(
         color: Colors.transparent,
         child: _DockHighlight(
           vertical: vertical,
           count: _count,
           child: Flex(
-            direction: vertical ? Axis.vertical : Axis.horizontal,
+            direction: axis,
             children: [
               for (final (index, action) in widget.actions.indexed) ...[
                 if (widget.microphone != null && index == _micIndex)
-                  const Spacer(),
+                  microphone,
                 Expanded(
                   child: Tooltip(
                     message: action.label,
@@ -1257,11 +1299,23 @@ class _SessionDockState extends State<SessionDock> {
               ],
               if (widget.microphone != null &&
                   _micIndex == widget.actions.length)
-                const Spacer(),
+                microphone,
             ],
           ),
         ),
       );
+
+    if (!scroll) return buttons;
+    return SingleChildScrollView(
+      scrollDirection: axis,
+      primary: false,
+      child: SizedBox(
+        width: vertical ? null : _count * _diameter,
+        height: vertical ? _count * _diameter : null,
+        child: buttons,
+      ),
+    );
+  }
 
   Widget _voice(VoiceHold mic) {
     final status = widget.listeningStatus;

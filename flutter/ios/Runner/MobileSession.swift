@@ -142,8 +142,8 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   private var session = ""
   private var auto = false
   private let audio = AVAudioSession.sharedInstance()
-  private var qwen: QwenSpeech?
-  private var qwenTapping = false
+  private var offline: OfflineSpeech?
+  private var offlineTapping = false
   private var engine: AVAudioEngine?
   private var recognizer: SFSpeechRecognizer?
   private var task: SFSpeechRecognitionTask?
@@ -162,6 +162,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
       switch call.method {
       case "start":
         self.pathMonitor?.cancel()
+        ios_set_cellular_path(0)
         let monitor = NWPathMonitor()
         self.pathMonitor = monitor
         var last = ""
@@ -172,6 +173,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
             path.usesInterfaceType(.cellular) ? "cellular" : "other"
           if last != name {
             last = name
+            ios_set_cellular_path(name == "cellular" ? 1 : 0)
             self?.diagnostics?.invokeMethod(name, arguments: nil)
           }
         }
@@ -180,6 +182,18 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
         result(["ios": UIDevice.current.systemVersion,
                 "version": info?["CFBundleShortVersionString"] as? String ?? "0",
                 "impeller": info?["FLTEnableImpeller"] as? Bool ?? true] as [String: Any])
+      case "fontSample":
+        let sample = NSAttributedString(
+          string: "远程桌面 · 最近访问过\nRustDesk Windows\n0123456789 AaBb",
+          attributes: [.font: UIFont.systemFont(ofSize: 17, weight: .semibold),
+                       .foregroundColor: UIColor.black])
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 220, height: 76), format: format)
+        let png = renderer.pngData { _ in
+          sample.draw(at: CGPoint(x: 2, y: 3))
+        }
+        result(FlutterStandardTypedData(bytes: png))
       case "endpoint":
         result(Bundle.main.object(forInfoDictionaryKey: "RustDeskDiagnosticsURL") as? String)
       case "export":
@@ -220,7 +234,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
      kSecAttrAccount as String: id + ":" + fingerprint]
   }
 
-  private func configureUnlock(_ id: String, _ result: @escaping FlutterResult) {
+  private func configureUnlock(_ id: String, _ lastCheck: String?, _ result: @escaping FlutterResult) {
     guard let host = host, !id.isEmpty, host.presentedViewController == nil else {
       result(FlutterError(code: "unavailable", message: nil, details: nil))
       return
@@ -233,7 +247,8 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
     let alert = UIAlertController(title: "解锁 Windows · " + id, message: nil, preferredStyle: .alert)
     let fail = { result(FlutterError(code: "keychain", message: nil, details: nil)) }
     if enabled {
-      alert.message = "已开启。更换密码请先关闭并删除本机保存的密码。"
+      alert.message = "已开启。" + (lastCheck.map { "\n上次连接：" + $0 } ?? "") +
+        "\n更换密码请先关闭并删除本机保存的密码。"
       alert.addAction(UIAlertAction(title: "关闭并删除密码", style: .destructive) { _ in
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { fail(); return }
@@ -244,7 +259,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
     } else if fp.isEmpty {
       alert.message = "请先用操控模式加密连接这台电脑一次，需支持锁屏检查的 Windows 端（1.5.1 或更高）。"
     } else {
-      alert.message = "每次主动连接时验证面容或指纹，再将密码交给已绑定的电脑检查锁屏并尝试登录。请确认电脑可信。"
+      alert.message = "确认已绑定的电脑处于锁屏状态后，验证面容或指纹并尝试解锁。请确认电脑可信。"
       alert.addTextField { field in
         field.placeholder = "Windows 登录密码"
         field.isSecureTextEntry = true
@@ -279,19 +294,42 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
       result(nil)
       return
     }
-    guard defaults.string(forKey: peerKey) == fingerprint else { result(nil); return }
+    guard defaults.string(forKey: peerKey) == fingerprint else {
+      result(FlutterError(code: "unlock_peer_changed", message: nil, details: nil))
+      return
+    }
     let base = unlockQuery(id, fingerprint)
-    DispatchQueue.global(qos: .userInitiated).async {
+    let context = LAContext()
+    context.localizedFallbackTitle = ""
+    context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                           localizedReason: "解锁 Windows · " + id) { success, error in
+      guard success else {
+        let code = (error as? LAError)?.code
+        DispatchQueue.main.async {
+          if code == .userCancel || code == .appCancel || code == .systemCancel {
+            result(nil)
+          } else {
+            result(FlutterError(code: "unlock_biometry_failed", message: nil, details: nil))
+          }
+        }
+        return
+      }
+      // Reuse this single biometric authorization for the protected item.
+      context.interactionNotAllowed = true
       var query = base
       query[kSecReturnData as String] = true
-      query[kSecUseOperationPrompt as String] = "解锁 Windows · " + id
+      query[kSecUseAuthenticationContext as String] = context
       var data: CFTypeRef?
       let status = SecItemCopyMatching(query as CFDictionary, &data)
       let bytes = data as? Data
       DispatchQueue.main.async {
-        guard status == errSecSuccess, let bytes = bytes,
-              defaults.bool(forKey: "unlock.enabled." + id),
+        guard defaults.bool(forKey: "unlock.enabled." + id),
               defaults.string(forKey: peerKey) == fingerprint else { result(nil); return }
+        if status == errSecUserCanceled { result(nil); return }
+        guard status == errSecSuccess, let bytes = bytes else {
+          result(FlutterError(code: "unlock_unavailable", message: nil, details: nil))
+          return
+        }
         result(String(data: bytes, encoding: .utf8))
       }
     }
@@ -311,7 +349,13 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
       let token = args?["token"] as? Int ?? 0
       switch call.method {
       case "configureUnlock":
-        self.configureUnlock(id, result)
+        self.configureUnlock(id, args?["lastCheck"] as? String, result)
+      case "rememberUnlockPeer":
+        if !id.isEmpty, let fingerprint = args?["fingerprint"] as? String,
+           !fingerprint.isEmpty, !UserDefaults.standard.bool(forKey: "unlock.enabled." + id) {
+          UserDefaults.standard.set(fingerprint, forKey: "unlock.peer." + id)
+        }
+        result(nil)
       case "readUnlock":
         self.readUnlock(id, args?["fingerprint"] as? String ?? "", result)
       case "configurePip", "startPip":
@@ -330,33 +374,38 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
         result(true)
       case "speechSettings":
         do {
-          var folder = QwenSpeech.directory
-          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-          var values = URLResourceValues()
-          values.isExcludedFromBackup = true
-          try folder.setResourceValues(values)
-          let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-          result(["folder": folder.path, "enabled": QwenSpeech.enabled,
-                  "installed": QwenSpeech.installed, "hasFiles": !files.isEmpty])
+          var state: [String: Any] = ["selected": OfflineEngine.selected?.rawValue ?? "apple"]
+          for engine in OfflineEngine.allCases {
+            var folder = engine.directory
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try folder.setResourceValues(values)
+            let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            state[engine.rawValue] = ["folder": folder.path, "installed": engine.installed,
+                                     "hasFiles": !files.isEmpty] as [String: Any]
+          }
+          result(state)
         } catch { result(FlutterError(code: "storage", message: nil, details: nil)) }
-      case "chooseQwen":
-        guard self.engine == nil, let enabled = call.arguments as? Bool,
-              !enabled || QwenSpeech.installed else { result(false); return }
-        UserDefaults.standard.set(enabled, forKey: QwenSpeech.key)
-        if !enabled { QwenSpeech.unload() }
+      case "chooseSpeech":
+        guard self.engine == nil, let name = call.arguments as? String,
+              name == "apple" || OfflineEngine(rawValue: name)?.installed == true
+          else { result(false); return }
+        UserDefaults.standard.set(name, forKey: OfflineEngine.key)
+        OfflineSpeech.unload()
         result(true)
       case "listen":
         self.listen(result, liveID: call.arguments as? Int)
       case "finishListening":
-        if let qwen = self.qwen, self.qwenTapping, let engine = self.engine {
+        if let offline = self.offline, self.offlineTapping, let engine = self.engine {
           engine.stop()
           engine.inputNode.removeTap(onBus: 0)
-          self.qwenTapping = false
+          self.offlineTapping = false
           self.task?.cancel()
           self.task = nil
           self.recognizer = nil
           DispatchQueue.main.async { [weak self] in
-            if self?.qwen === qwen { qwen.finish() }
+            if self?.offline === offline { offline.finish() }
           }
           result(true)
           return
@@ -383,7 +432,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   @objc private func background() {
     wasBackgrounded = true
     stopListening()
-    QwenSpeech.unload()
+    OfflineSpeech.unload()
     channel?.invokeMethod("finished", arguments: nil)
   }
 
@@ -569,12 +618,12 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
   private func listen(_ reply: @escaping FlutterResult, liveID: Int?) {
     stopListening()
     let token = attempt
-    let useQwen = QwenSpeech.enabled
+    let selected = OfflineEngine.selected
     SFSpeechRecognizer.requestAuthorization { status in
       DispatchQueue.main.async {
         guard token == self.attempt else { reply(false); return }
-        if useQwen {
-          self.listenQwen(reply, liveID: liveID, token: token, preview: status == .authorized)
+        if let selected = selected {
+          self.listenOffline(reply, selected: selected, liveID: liveID, token: token, preview: status == .authorized)
           return
         }
         guard status == .authorized else { reply(false); return }
@@ -661,7 +710,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
     return request
   }
 
-  private func listenQwen(_ reply: @escaping FlutterResult, liveID: Int?, token: Int, preview: Bool) {
+  private func listenOffline(_ reply: @escaping FlutterResult, selected: OfflineEngine, liveID: Int?, token: Int, preview: Bool) {
     audio.requestRecordPermission { allowed in
       DispatchQueue.main.async {
         guard allowed, token == self.attempt, UIApplication.shared.applicationState == .active
@@ -676,7 +725,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
                 format.commonFormat == .pcmFormatFloat32 else {
             self.stopListening(); reply(false); return
           }
-          self.qwen = QwenSpeech(rate: Int(format.sampleRate)) { [weak self] text, error in
+          self.offline = OfflineSpeech(engine: selected, rate: Int(format.sampleRate)) { [weak self] text, error in
             guard let self = self, token == self.attempt else { return }
             self.stopListening()
             if let id = liveID {
@@ -686,7 +735,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
               self.channel?.invokeMethod("finished", arguments: error)
             }
           }
-          // Apple can end its own utterance early. Only Qwen ends this recording.
+          // Apple can end its own utterance early. Only the offline engine ends this recording.
           let apple = preview ? self.localRecognizer() : nil
           let previewRequest = apple == nil ? nil : self.dictationRequest()
           if let apple = apple, let request = previewRequest {
@@ -694,7 +743,7 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
             self.task = apple.recognitionTask(with: request) { [weak self] result, _ in
               guard let text = result?.bestTranscription.formattedString, !text.isEmpty else { return }
               DispatchQueue.main.async {
-                guard let self = self, self.attempt == token, self.qwenTapping else { return }
+                guard let self = self, self.attempt == token, self.offlineTapping else { return }
                 if let id = liveID {
                   self.channel?.invokeMethod("livePartial", arguments: ["id": id, "text": text])
                 } else { self.channel?.invokeMethod("partial", arguments: text) }
@@ -708,19 +757,19 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
             let peak = pcm.reduce(Float.zero) { max($0, abs($1)) }
             DispatchQueue.main.async {
               guard let self = self, token == self.attempt else { return }
-              self.qwen?.append(pcm, peak: peak)
+              self.offline?.append(pcm, peak: peak)
               if let id = liveID {
                 self.channel?.invokeMethod("liveLevel", arguments:
                   ["id": id, "level": min(1.0, sqrt(Double(peak) * 4.0))])
               }
             }
           }
-          self.qwenTapping = true
+          self.offlineTapping = true
           engine.prepare()
           try engine.start()
           if let id = liveID {
-            self.channel?.invokeMethod("qwenStarted", arguments: ["id": id])
-          } else { self.channel?.invokeMethod("qwenStarted", arguments: nil) }
+            self.channel?.invokeMethod("offlineStarted", arguments: ["id": id])
+          } else { self.channel?.invokeMethod("offlineStarted", arguments: nil) }
           reply(true)
         } catch { self.stopListening(); reply(false) }
       }
@@ -731,9 +780,9 @@ final class MobileSession: NSObject, AVPictureInPictureSampleBufferPlaybackDeleg
     attempt &+= 1
     guard let engine = engine else { return }
     engine.stop()
-    if request != nil || qwenTapping { engine.inputNode.removeTap(onBus: 0) }
-    qwenTapping = false
-    qwen = nil
+    if request != nil || offlineTapping { engine.inputNode.removeTap(onBus: 0) }
+    offlineTapping = false
+    offline = nil
     request?.endAudio()
     task?.cancel()
     task = nil

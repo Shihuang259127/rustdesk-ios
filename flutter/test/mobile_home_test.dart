@@ -1,3 +1,4 @@
+import 'package:flutter_hbb/common/widgets/peer_tab_page.dart' show PeerSearchBar;
 import 'package:flutter/cupertino.dart' show CupertinoSwitch;
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
@@ -123,6 +124,84 @@ class _KeyboardInput extends Fake implements InputModel {
 }
 
 void main() {
+  testWidgets('custom keys, pins and Dock survive beyond the old caps', (t) async {
+    platformFFI.setBindingForTesting(_OutgoingClient());
+    final book = IosShortcuts();
+    book.setPins('Windows', []);
+    for (final key in 'ABCDEFGHIJKLMNOPQRST'.split('')) {
+      expect(book.save(from: 'Windows', platform: 'Windows', name: 'Key $key',
+          chord: 'Ctrl + $key', pin: true, zh: false), isNull);
+    }
+    final ids = book.pins('Windows');
+    expect(ids, hasLength(20));
+    book.setDock('Windows', [...ids, ids.first]);
+    final restored = IosShortcuts(book.encode());
+    expect(restored.dock('Windows'), [...ids, '@more']);
+    expect(restored.pins('Windows'), ids);
+    await t.pumpWidget(const MaterialApp(home: Scaffold()));
+    final items = restored.items(t.element(find.byType(Scaffold)), 'Windows',
+        sas: false);
+    expect(items.where((item) => ids.contains(item.id)), hasLength(20));
+  });
+
+  for (final vertical in [false, true]) {
+    testWidgets('overflow Dock scrolls to the last action (vertical $vertical)',
+        (t) async {
+      var tapped = -1;
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: SizedBox(
+        width: 320,
+        height: 320,
+        child: SessionDock(
+          vertical: vertical,
+          onHide: (_) => fail('scroll should not hide the Dock'),
+          autoHideSeconds: 0,
+          microphoneIndex: 2,
+          microphone: VoiceHold(start: () {}, move: (_) {},
+              cancel: () {}, release: () {}),
+          actions: [
+            for (final i in List.generate(20, (i) => i))
+              (icon: null, label: 'K$i', onTap: () { tapped = i; }),
+          ],
+        ),
+      ))));
+      await t.pumpAndSettle();
+      expect(find.text('K19').hitTestable(), findsNothing);
+      await t.drag(find.text('K0'), vertical
+          ? const Offset(0, -1100) : const Offset(-1100, 0));
+      await t.pumpAndSettle();
+      await t.tap(find.text('K19'));
+      expect(tapped, 19);
+    });
+  }
+
+  testWidgets('remote shortcut leaves a composing local draft focused', (t) async {
+    final draft = TextEditingController();
+    addTearDown(draft.dispose);
+    final sent = <String>[];
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: DictationSheet(
+      ios: true,
+      focusKeyboard: true,
+      controller: draft,
+      remoteKeys: RemoteShortcutStrip(
+        buttons: const [IosShortcut('Tab', 'Tab', 'Tab', 1)],
+        ink: Colors.white,
+        execute: (item) => sent.add(item.chord),
+      ),
+    ))));
+    await t.pumpAndSettle();
+    const value = TextEditingValue(text: 'draft',
+        selection: TextSelection.collapsed(offset: 5),
+        composing: TextRange(start: 0, end: 5));
+    t.testTextInput.updateEditingValue(value);
+    await t.pump();
+    await t.tap(find.text('Tab'));
+    await t.pumpAndSettle();
+    expect(sent, ['Tab']);
+    expect(draft.value, value);
+    expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus,
+        isTrue);
+  });
+
   testWidgets('More stays usable as the only Dock action without input',
       (tester) async {
     platformFFI.setBindingForTesting(_OutgoingClient());
@@ -1036,6 +1115,38 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('local draft overlays the canvas across keyboard and rotation',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final draft = TextEditingController(text: '保留草稿');
+    addTearDown(draft.dispose);
+    const canvas = Key('remote-image');
+    Widget page(bool editing) => MaterialApp(
+        home: Scaffold(
+            body: SessionViewport(
+              draft: editing
+                  ? DictationSheet(
+                      ios: true, controller: draft, onSubmit: (_) async {})
+                  : null,
+              child: const ColoredBox(key: canvas, color: Colors.black),
+            )));
+    for (final size in const [Size(440, 494), Size(852, 132), Size(320, 230)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpWidget(page(true));
+      await tester.pumpAndSettle();
+      final image = tester.getRect(find.byKey(canvas));
+      expect(image.size, size);
+      expect(image.contains(tester.getCenter(find.byType(TextField))), isTrue);
+      expect(find.text('发送').hitTestable(), findsOneWidget);
+      expect(find.text('仅输入').hitTestable(), findsOneWidget);
+      expect(draft.text, '保留草稿');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(page(false));
+      expect(tester.getSize(find.byKey(canvas)), size);
+    }
+  });
+
   testWidgets(
       'iOS keyboard switches surfaces and checks authorization for every key',
       (tester) async {
@@ -1330,6 +1441,8 @@ void main() {
     stateGlobal.isPortrait.value = false;
     for (final size in [
       const Size(844, 390),
+      const Size(956, 440),
+      const Size(736, 375),
       const Size(1194, 834),
       const Size(1366, 1024),
       const Size(850, 600),
@@ -1348,6 +1461,14 @@ void main() {
       expect(find.byIcon(Icons.qr_code_scanner).hitTestable(), findsOneWidget);
       final settings = find.byIcon(Icons.settings_outlined);
       expect(settings.hitTestable(), findsOneWidget);
+      if ((size.height >= 600 && size.width >= 850) ||
+          (size.height < 500 && size.width >= 736)) {
+        final recent = find.text('Recent sessions');
+        expect(recent, findsOneWidget);
+        expect(tester.getCenter(recent).dy, closeTo(tester.getCenter(id).dy, 5));
+        expect(tester.getRect(find.byIcon(Icons.search_rounded)).bottom,
+            lessThan(tester.getRect(id).top));
+      }
       if (size.height >= 600 && size.width >= 850) {
         expect(picker, findsNothing);
         expect(
@@ -1364,7 +1485,20 @@ void main() {
         }
         await tester.tap(find.text('Discovered'));
         await tester.pumpAndSettle();
-        expect(find.text('Discovered'), findsNWidgets(2));
+        expect(find.text('Discovered'), findsOneWidget);
+        await tester.tap(find.text('Recent sessions'));
+        await tester.pumpAndSettle();
+        expect(desktop.hitTestable(), findsOneWidget);
+      } else if (size.height < 500 && size.width >= 736) {
+        expect(picker, findsNothing);
+        final connect = find.descendant(
+            of: find.byType(ConnectionPanel), matching: find.byType(TextButton));
+        expect(tester.getRect(connect).top, greaterThanOrEqualTo(18));
+        expect(tester.getRect(settings).right, lessThan(tester.getRect(id).left));
+        expect(tester.getRect(id).bottom, lessThan(tester.getRect(desktop).top));
+        await tester.tap(find.text('Discovered'));
+        await tester.pumpAndSettle();
+        expect(desktop, findsNothing);
         await tester.tap(find.text('Recent sessions'));
         await tester.pumpAndSettle();
         expect(desktop.hitTestable(), findsOneWidget);
@@ -1379,6 +1513,12 @@ void main() {
         await tester.pumpAndSettle();
         expect(id.hitTestable(), findsOneWidget,
             reason: 'ID field at $size: ${tester.getRect(id)}');
+        if (size.width >= 736) {
+          final connect = find.descendant(
+              of: find.byType(ConnectionPanel), matching: find.byType(TextButton));
+          expect(connect.hitTestable(), findsOneWidget);
+          expect(tester.getRect(connect).left, greaterThan(tester.getRect(id).right));
+        }
         tester.view.resetViewInsets();
       }
     }
@@ -1391,7 +1531,9 @@ void main() {
     tester.view.resetViewInsets();
     await tester.tap(find.byIcon(Icons.search_rounded));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(EditableText).last, 'not-a-match');
+    await tester.enterText(
+        find.descendant(of: find.byType(PeerSearchBar), matching: find.byType(EditableText)),
+        'not-a-match');
     await tester.pumpAndSettle();
     expect(find.text('Test desktop'), findsNothing);
     tester.view.physicalSize = const Size(744, 600);

@@ -10,3 +10,4 @@
 #include <stddef.h>
 typedef void (*RustDeskPreviewFrame)(uint64_t, const uint8_t *, size_t, size_t, size_t);
 void ios_preview_set(const char *, uint64_t, RustDeskPreviewFrame);
+void ios_set_cellular_path(uint8_t active);

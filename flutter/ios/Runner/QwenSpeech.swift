@@ -1,57 +1,94 @@
 import Foundation
 import SherpaOnnxC
 
+enum OfflineEngine: String, CaseIterable {
+  case qwen, senseVoice
+
+  var directory: URL {
+    let folder = self == .qwen ? "qwen3-asr-0.6b-68818b23" : "sensevoice-int8-2365baea"
+    return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent(folder, isDirectory: true)
+  }
+
+  var installed: Bool {
+    let files = self == .qwen
+      ? ["ready", "conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx",
+         "tokenizer/merges.txt", "tokenizer/tokenizer_config.json", "tokenizer/vocab.json"]
+      : ["ready", "model.int8.onnx", "tokens.txt"]
+    return files.allSatisfy { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
+  }
+
+  static let key = "rustdesk.speech.engine"
+  static var selected: OfflineEngine? {
+    let defaults = UserDefaults.standard
+    let name = defaults.string(forKey: key) ?? (defaults.bool(forKey: "rustdesk.qwen.enabled") ? "qwen" : "apple")
+    guard let engine = OfflineEngine(rawValue: name), engine.installed else { return nil }
+    return engine
+  }
+}
+
 // All C handles live on one worker. Audio is kept in RAM for one press only.
-final class QwenSpeech {
-  static let key = "rustdesk.qwen.enabled"
-  static var directory: URL {
-    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent("qwen3-asr-0.6b-68818b23", isDirectory: true)
-  }
-  static var installed: Bool {
-    FileManager.default.fileExists(atPath: directory.appendingPathComponent("ready").path)
-  }
-  static var enabled: Bool { installed && UserDefaults.standard.bool(forKey: key) }
-  private static let worker = DispatchQueue(label: "rustdesk.qwen", qos: .userInitiated)
+final class OfflineSpeech {
+  private let engine: OfflineEngine
+  private static var loaded: OfflineEngine?
+  private static let worker = DispatchQueue(label: "rustdesk.speech", qos: .userInitiated)
   private static var model: OpaquePointer?
 
-  static func unload() {
-    worker.async {
-      if let ptr = model { SherpaOnnxDestroyOfflineRecognizer(ptr); model = nil }
-    }
+  private static func releaseModel() {
+    if let ptr = model { SherpaOnnxDestroyOfflineRecognizer(ptr) }
+    model = nil
+    loaded = nil
   }
 
-  private static func load() -> OpaquePointer? {
-    if let ptr = model { return ptr }
-    guard installed else { return nil }
+  static func unload() {
+    worker.async { releaseModel() }
+  }
+
+  private static func load(_ engine: OfflineEngine) -> OpaquePointer? {
+    if loaded == engine, let ptr = model { return ptr }
+    releaseModel()
+    guard engine.installed else { return nil }
     var cfg = SherpaOnnxOfflineRecognizerConfig()
-    let root = directory.path
-    let strings = ["greedy_search", "cpu", root + "/conv_frontend.onnx",
-                   root + "/encoder.int8.onnx", root + "/decoder.int8.onnx",
-                   root + "/tokenizer", "RustDesk,Codex,GitHub,Windows"].map { path in path.withCString { ptr in strdup(ptr) } }
+    let root = engine.directory.path
+    let paths = engine == .qwen
+      ? [root + "/conv_frontend.onnx", root + "/encoder.int8.onnx", root + "/decoder.int8.onnx",
+         root + "/tokenizer", "RustDesk,Codex,GitHub,Windows"]
+      : [root + "/model.int8.onnx", root + "/tokens.txt", "auto"]
+    let strings = (["greedy_search", "cpu"] + paths).map { path in path.withCString { ptr in strdup(ptr) } }
     defer { strings.forEach { free($0) } }
     guard strings.allSatisfy({ $0 != nil }) else { return nil }
     cfg.decoding_method = UnsafePointer(strings[0]!)
     cfg.model_config.provider = UnsafePointer(strings[1]!)
     cfg.model_config.num_threads = 2
-    var q = SherpaOnnxOfflineQwen3ASRModelConfig()
-    q.conv_frontend = UnsafePointer(strings[2]!)
-    q.encoder = UnsafePointer(strings[3]!)
-    q.decoder = UnsafePointer(strings[4]!)
-    q.tokenizer = UnsafePointer(strings[5]!)
-    q.hotwords = UnsafePointer(strings[6]!)
-    q.max_total_len = 512
-    q.max_new_tokens = 128
-    q.temperature = 0.000001
-    q.top_p = 0.8
-    q.seed = 42
-    cfg.model_config.qwen3_asr = q
+    switch engine {
+    case .senseVoice:
+      cfg.feat_config.sample_rate = 16000
+      cfg.feat_config.feature_dim = 80
+      cfg.model_config.sense_voice.model = UnsafePointer(strings[2]!)
+      cfg.model_config.tokens = UnsafePointer(strings[3]!)
+      cfg.model_config.sense_voice.language = UnsafePointer(strings[4]!)
+      cfg.model_config.sense_voice.use_itn = 1
+    case .qwen:
+      var q = SherpaOnnxOfflineQwen3ASRModelConfig()
+      q.conv_frontend = UnsafePointer(strings[2]!)
+      q.encoder = UnsafePointer(strings[3]!)
+      q.decoder = UnsafePointer(strings[4]!)
+      q.tokenizer = UnsafePointer(strings[5]!)
+      q.hotwords = UnsafePointer(strings[6]!)
+      q.max_total_len = 512
+      q.max_new_tokens = 128
+      q.temperature = 0.000001
+      q.top_p = 0.8
+      q.seed = 42
+      cfg.model_config.qwen3_asr = q
+    }
+    loaded = engine
     model = SherpaOnnxCreateOfflineRecognizer(&cfg)
     return model
   }
 
-  private static func decode(_ pcm: [Float], rate: Int) -> String? {
-    guard let model = load(), let stream = SherpaOnnxCreateOfflineStream(model) else { return nil }
+  private static func decode(_ pcm: [Float], rate: Int, engine: OfflineEngine) -> String? {
+    guard let model = load(engine), let stream = SherpaOnnxCreateOfflineStream(model) else { return nil }
     defer { SherpaOnnxDestroyOfflineStream(stream) }
     pcm.withUnsafeBufferPointer {
       SherpaOnnxAcceptWaveformOffline(stream, Int32(rate), $0.baseAddress, Int32($0.count))
@@ -72,13 +109,14 @@ final class QwenSpeech {
   private var silence = 0
   private var voiced = false
 
-  init(rate: Int, report: @escaping (String, Bool) -> Void) {
+  init(engine: OfflineEngine, rate: Int, report: @escaping (String, Bool) -> Void) {
+    self.engine = engine
     self.rate = rate
     self.report = report
     // Overlap cold model loading with the first audio buffers.
     Self.worker.async { [weak self] in
       guard self != nil else { return }
-      _ = QwenSpeech.load()
+      _ = OfflineSpeech.load(engine)
     }
   }
 
@@ -114,9 +152,10 @@ final class QwenSpeech {
     voiced = !samples.isEmpty
     busy = true
     let sampleRate = rate
+    let currentEngine = engine
     Self.worker.async { [weak self] in
       guard self != nil else { return }
-      let text = QwenSpeech.decode(pcm, rate: sampleRate)
+      let text = OfflineSpeech.decode(pcm, rate: sampleRate, engine: currentEngine)
       DispatchQueue.main.async { [weak self] in
         guard let self = self else { return }
         self.busy = false

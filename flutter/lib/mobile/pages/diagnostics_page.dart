@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import '../ios_diagnostics.dart';
 import '../widgets/ios_design.dart';
@@ -10,6 +12,90 @@ class DiagnosticsPage extends StatefulWidget {
 }
 
 class _DiagnosticsPageState extends State<DiagnosticsPage> {
+  Uint8List? _sample;
+  bool _loading = false;
+  bool _failed = false;
+  int? _choice;
+
+  Future<void> _compare() async {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      _choice = null;
+      _sample = null;
+      _failed = false;
+    });
+    Uint8List? bytes;
+    try {
+      bytes =
+          await IosDiagnostics.channel.invokeMethod<Uint8List>('fontSample');
+    } catch (_) {
+      // Older native hosts may not implement the comparison yet.
+    }
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _failed = bytes == null || bytes.isEmpty;
+      if (!_failed) _sample = bytes;
+    });
+  }
+
+  Widget _comparison() {
+    const labels = ['都正常', '仅 Flutter 异常', '仅 iOS 异常', '都异常'];
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      OutlinedButton.icon(
+        onPressed: _loading ? null : _compare,
+        icon: const Icon(Icons.text_fields),
+        label: Text(_failed ? '重试字体对照' : '查看字体对照'),
+      ),
+      if (_failed) const Text('暂时无法生成 iOS 原生样本。'),
+      if (_sample != null) ...[
+        const Text('比较两组文字是否错字、漏字。粗细和间距可以不同。'),
+        const SizedBox(height: 12),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(iosCardRadius)),
+          child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Flutter 界面',
+                        style: TextStyle(color: Colors.black54)),
+                    const Text(
+                        '远程桌面 · 最近访问过\nRustDesk Windows\n0123456789 AaBb',
+                        textScaler: TextScaler.noScaling,
+                        style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.black)),
+                    const SizedBox(height: 12),
+                    const Text('iOS 原生',
+                        style: TextStyle(color: Colors.black54)),
+                    Image.memory(_sample!, scale: 3, width: 220, height: 76),
+                  ])),
+        ),
+        const SizedBox(height: 8),
+        const Text('选择结果后会记入本机日志。'),
+        Wrap(spacing: 8, children: [
+          for (var i = 0; i < labels.length; i++)
+            ChoiceChip(
+                label: Text(labels[i]),
+                selected: _choice == i,
+                onSelected: (selected) {
+                  if (!selected) return;
+                  IosDiagnostics.current?.record(DiagnosticEvent.fonts, i + 1);
+                  setState(() => _choice = i);
+                }),
+        ]),
+      ],
+    ]);
+  }
+
   bool _busy = false;
   String? _receipt;
   String? _error;
@@ -79,6 +165,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
           if (_error != null)
             Text(_error!,
                 style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          _comparison(),
         ],
       )),
     );

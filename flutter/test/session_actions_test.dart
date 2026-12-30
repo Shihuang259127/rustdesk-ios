@@ -5,6 +5,19 @@ import 'package:flutter_hbb/mobile/widgets/session_actions.dart';
 import 'package:flutter_hbb/mobile/widgets/ios_voice_panel.dart' show VoiceFade;
 
 void main() {
+  test('pointer speed defaults independently and preserves manual choices', () {
+    expect(SessionActions().pointerSpeed, 125);
+    expect(SessionActions('{}').pointerSpeed, 125);
+    expect(SessionActions('{"pointerSpeed":0}').pointerSpeed, 125);
+    expect(SessionActions('{"scrollSpeed":75}').scrollSpeed, 75);
+    for (final speed in [25, 100, 125, 200]) {
+      final prefs = SessionActions()..pointerSpeed = speed;
+      final saved = SessionActions(prefs.encode());
+      expect(saved.pointerSpeed, speed);
+      expect(saved.scrollSpeed, 100);
+    }
+  });
+
   test('keyboard defaults to direct and saves the local editing preference', () {
     final prefs = SessionActions('{}');
     expect(prefs.editLocally, isFalse);
@@ -12,6 +25,41 @@ void main() {
     expect(SessionActions(prefs.encode()).editLocally, isTrue);
     prefs.editLocally = false;
     expect(SessionActions(prefs.encode()).editLocally, isFalse);
+  });
+
+  testWidgets('swipe down on local actions keeps the unsent draft', (t) async {
+    final draft = TextEditingController(text: '未发送');
+    var visible = true;
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(builder: (context, update) {
+          if (!visible) return const SizedBox.shrink();
+          return SizedBox(
+            width: 340,
+            height: 112,
+            child: DictationSheet(
+              ios: true,
+              focusKeyboard: true,
+              controller: draft,
+              onCollapse: () => update(() => visible = false),
+              onSubmit: (_) async => fail('Unexpected submission'),
+            ),
+          );
+        }),
+      ),
+    ));
+    await t.pumpAndSettle();
+    final start = Offset(130, t.getCenter(find.text('发送')).dy);
+    await t.dragFrom(start, const Offset(0, -50));
+    await t.dragFrom(start, const Offset(0, 24));
+    await t.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    await t.dragFrom(start, const Offset(0, 80));
+    await t.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(t.testTextInput.isVisible, isFalse);
+    expect(draft.text, '未发送');
+    draft.dispose();
   });
 
   testWidgets('local IME revisions stay on phone until explicit submission',
@@ -243,6 +291,63 @@ void main() {
     expect(calls, isNot(contains('listen')));
   });
 
+  testWidgets('editing an existing draft stays above a changing landscape IME',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(956, 440);
+    addTearDown(t.view.reset);
+    final text = '这是一段需要修改的文字。' * 30;
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(builder: (context) => TextButton(
+          onPressed: () => showModalBottomSheet<void>(
+            context: context,
+            isScrollControlled: true,
+            constraints: const BoxConstraints(maxWidth: double.infinity),
+            builder: (_) => DictationSheet(ios: true, initialDraft: text),
+          ),
+          child: const Text('编辑'),
+        )),
+      ),
+    ));
+    await t.tap(find.text('编辑'));
+    await t.pumpAndSettle();
+    final field = find.byType(TextField);
+    final send = find.text('发送');
+    await t.tap(field);
+    await t.pumpAndSettle();
+    final editor = t.state<EditableTextState>(find.byType(EditableText));
+    for (final inset in [230.0, 270.0, 230.0]) {
+      t.view.viewInsets = FakeViewPadding(bottom: inset);
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      final rect = t.getRect(field);
+      expect(rect.right, lessThan(t.getTopLeft(send).dx));
+      expect(rect.center.dy, closeTo(t.getCenter(send).dy, 3));
+      expect(t.getBottomRight(find.byType(FilledButton)).dy,
+          lessThanOrEqualTo(440 - inset));
+      expect(find.text('仅输入').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('取消').hitTestable(), findsOneWidget);
+      expect(editor.widget.focusNode.hasFocus, isTrue);
+      final controller = editor.widget.controller;
+      for (final offset in [0, text.length]) {
+        t.testTextInput.updateEditingValue(TextEditingValue(
+          text: offset == 0 ? '改$text' : text,
+          selection: TextSelection.collapsed(offset: offset),
+        ));
+        await t.pumpAndSettle();
+        final render = editor.renderEditable;
+        final caret = render.getLocalRectForCaret(controller.selection.extent);
+        expect(rect.inflate(2).contains(render.localToGlobal(caret.center)),
+            isTrue);
+      }
+    }
+    t.view.resetViewInsets();
+    await t.pumpAndSettle();
+    expect(t.getBottomRight(field).dy, lessThan(t.getTopLeft(send).dy));
+    expect(editor.widget.controller.text, text);
+  });
+
   testWidgets('the iOS editor keeps its actions above a landscape keyboard',
       (t) async {
     t.view.devicePixelRatio = 1;
@@ -452,8 +557,12 @@ void main() {
     final press = await t.startGesture(t.getCenter(find.text('按住说话')));
     await t.pump(const Duration(milliseconds: 600));
     await t.pumpAndSettle();
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await t.pump();
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await press.up();
     await t.pumpAndSettle();

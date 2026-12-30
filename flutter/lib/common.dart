@@ -369,8 +369,8 @@ class MyTheme {
     }),
   );
 
-  // Use one named face for Chinese, Latin and digits, including after an IME
-  // switch. A fallback alone still leaves IDs and mixed text on the system face.
+  // Let Flutter select iOS text/display faces and preserve the requested
+  // weight. The bundled variable font defaults to Thin, so use it last.
   static List<String>? get _iosChineseFonts {
     if (isWeb || defaultTargetPlatform != TargetPlatform.iOS) return null;
     final locale = WidgetsBinding.instance.platformDispatcher.locale;
@@ -381,13 +381,11 @@ class MyTheme {
     if (locale.scriptCode == 'Hant' || locale.countryCode == 'TW') {
       return const ['PingFang TC', 'PingFang SC'];
     }
-    // Keep Latin, digits and simplified Chinese on one bundled typeface.
-    return const ['NotoSansSC', 'PingFang SC', 'PingFang TC'];
+    return const ['PingFang SC', 'PingFang TC', 'NotoSansSC'];
   }
 
   static ThemeData lightTheme = ThemeData(
-    fontFamily: _iosChineseFonts?.first,
-    fontFamilyFallback: _iosChineseFonts?.sublist(1),
+    fontFamilyFallback: _iosChineseFonts,
     // https://stackoverflow.com/questions/77537315/after-upgrading-to-flutter-3-16-the-app-bar-background-color-button-size-and
     useMaterial3: false,
     brightness: Brightness.light,
@@ -397,7 +395,8 @@ class MyTheme {
     appBarTheme: AppBarTheme(
       shadowColor: Colors.transparent,
     ),
-    dialogTheme: DialogTheme(
+    dialogTheme: DialogThemeData(
+      backgroundColor: Colors.white,
       elevation: 15,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18.0),
@@ -428,7 +427,7 @@ class MyTheme {
     cardColor: grayBg,
     hintColor: Color(0xFFAAAAAA),
     visualDensity: VisualDensity.adaptivePlatformDensity,
-    tabBarTheme: const TabBarTheme(
+    tabBarTheme: const TabBarThemeData(
       labelColor: Colors.black87,
     ),
     tooltipTheme: tooltipTheme(),
@@ -487,8 +486,7 @@ class MyTheme {
     ],
   );
   static ThemeData darkTheme = ThemeData(
-    fontFamily: _iosChineseFonts?.first,
-    fontFamilyFallback: _iosChineseFonts?.sublist(1),
+    fontFamilyFallback: _iosChineseFonts,
     useMaterial3: false,
     brightness: Brightness.dark,
     hoverColor: Color.fromARGB(255, 45, 46, 53),
@@ -497,7 +495,8 @@ class MyTheme {
     appBarTheme: AppBarTheme(
       shadowColor: Colors.transparent,
     ),
-    dialogTheme: DialogTheme(
+    dialogTheme: DialogThemeData(
+      backgroundColor: Color(0xFF18191E),
       elevation: 15,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18.0),
@@ -531,7 +530,7 @@ class MyTheme {
     ),
     cardColor: Color(0xFF24252B),
     visualDensity: VisualDensity.adaptivePlatformDensity,
-    tabBarTheme: const TabBarTheme(
+    tabBarTheme: const TabBarThemeData(
       labelColor: Colors.white70,
     ),
     tooltipTheme: tooltipTheme(),

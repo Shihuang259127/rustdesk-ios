@@ -142,10 +142,19 @@ class _PeerTabPageState extends State<PeerTabPage>
               ),
             ).paddingOnly(
                 right: (stateGlobal.isPortrait.isTrue || iosLayout) ? 0 : 12)),
+        if (widget.connectionBar != null) widget.connectionBar!,
         _createPeersView(),
       ],
     );
     if (widget.connectionBar == null) return content;
+    final height = MediaQuery.sizeOf(context).height;
+    final compact = height < 500;
+    // Both columns share a header row. Keep the controls reachable above the IME.
+    final topGap = View.of(context).viewInsets.bottom > 0
+        ? 0.0
+        : compact
+            ? (height >= 390 ? 16.0 : 8.0)
+            : 24.0;
     final accent = iosAccent(context);
     final tabs = model.visibleEnabledOrderedIndexs;
     final fixed = isOptionFixed(kOptionPeerTabIndex);
@@ -153,15 +162,23 @@ class _PeerTabPageState extends State<PeerTabPage>
       Material(
         color: Color.alphaBlend(accent.withOpacity(.045), iosPaper(context)),
         child: SizedBox(
-            width: 238,
+            width: compact ? 174 : 238,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
+              padding: compact
+                  ? EdgeInsets.fromLTRB(8, topGap, 8, 0)
+                  : EdgeInsets.fromLTRB(16, topGap, 16, 12),
               child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 4, 32),
-                        child: widget.sidebarTitle),
+                        padding: EdgeInsets.fromLTRB(12, 0, 4, compact ? 4 : 12),
+                        child: SizedBox(
+                          height: 48,
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: widget.sidebarTitle,
+                          ),
+                        )),
                     Expanded(
                         child: ReorderableListView(
                       padding: EdgeInsets.zero,
@@ -173,8 +190,12 @@ class _PeerTabPageState extends State<PeerTabPage>
                         for (final t in tabs)
                           Padding(
                               key: ValueKey(t),
-                              padding: const EdgeInsets.symmetric(vertical: 3),
+                              padding: EdgeInsets.symmetric(vertical: compact ? 1 : 3),
                               child: ListTile(
+                                contentPadding: compact
+                                    ? const EdgeInsets.symmetric(horizontal: 12)
+                                    : null,
+                                minTileHeight: compact ? 44 : null,
                                 shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(13)),
                                 selected: t == model.currentTab,
@@ -182,7 +203,7 @@ class _PeerTabPageState extends State<PeerTabPage>
                                 selectedColor: accent,
                                 iconColor: accent,
                                 minLeadingWidth: 24,
-                                horizontalTitleGap: 14,
+                                horizontalTitleGap: compact ? 10 : 14,
                                 visualDensity:
                                     const VisualDensity(vertical: -1.5),
                                 leading: Icon(switch (PeerTabIndex.values[t]) {
@@ -201,19 +222,17 @@ class _PeerTabPageState extends State<PeerTabPage>
                               )),
                       ],
                     )),
-                    const Divider(),
+                    Divider(height: compact ? 1 : 16),
                     widget.sidebarFooter!,
                   ]),
             )),
       ),
       Expanded(
           child: Padding(
-        padding: const EdgeInsets.fromLTRB(30, 6, 30, 0),
-        child: Column(children: [
-          widget.connectionBar!,
-          const SizedBox(height: 8),
-          Expanded(child: content),
-        ]),
+        padding: compact
+            ? EdgeInsets.fromLTRB(14, topGap, 14, 0)
+            : EdgeInsets.fromLTRB(30, topGap, 30, 0),
+        child: content,
       )),
     ]);
   }
@@ -223,6 +242,9 @@ class _PeerTabPageState extends State<PeerTabPage>
       if (tab == PeerTabIndex.recent.index) return '最近访问';
       if (tab == PeerTabIndex.fav.index) return '我的收藏';
       if (tab == PeerTabIndex.lan.index) return '局域网';
+      if (tab == PeerTabIndex.group.index && MediaQuery.sizeOf(context).height < 500) {
+        return '可访问设备';
+      }
     }
     return model.tabTooltip(tab);
   }
@@ -233,12 +255,8 @@ class _PeerTabPageState extends State<PeerTabPage>
   }
 
   Widget _iosTabPicker(PeerTabModel model) {
-    if (widget.connectionBar != null) {
-      return Text(_sidebarLabel(model, model.currentTab),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: iosTitleStyle(context).copyWith(fontSize: 25));
-    }
+    // The selected sidebar item already labels the device list.
+    if (widget.connectionBar != null) return const SizedBox.expand();
     final fixed = isOptionFixed(kOptionPeerTabIndex);
     return InkWell(
         onTap: () async {

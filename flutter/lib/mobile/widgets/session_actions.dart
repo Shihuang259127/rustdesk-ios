@@ -65,7 +65,8 @@ class SessionActions {
   final keys = ['Ctrl + C', 'Ctrl + V', 'Ctrl + S'];
   bool dock = false, autoPip = false;
   static const dockDelays = [3, 5, 10, 15, 30];
-  int pointerSpeed = 100, scrollSpeed = 100;
+  static const defaultPointerSpeed = 125;
+  int pointerSpeed = defaultPointerSpeed, scrollSpeed = 100;
   bool naturalScroll = true;
   bool editLocally = false;
   bool dockAutoHide = true;
@@ -80,10 +81,10 @@ class SessionActions {
     try {
       final data = jsonDecode(raw);
       if (data is! Map) return;
-      int speed(Object? value) =>
-          value is int && value >= 25 && value <= 200 ? value : 100;
-      pointerSpeed = speed(data['pointerSpeed']);
-      scrollSpeed = speed(data['scrollSpeed']);
+      int speed(Object? value, int fallback) =>
+          value is int && value >= 25 && value <= 200 ? value : fallback;
+      pointerSpeed = speed(data['pointerSpeed'], defaultPointerSpeed);
+      scrollSpeed = speed(data['scrollSpeed'], 100);
       naturalScroll = data['naturalScroll'] != false;
       dock = data['dock'] == true;
       editLocally = data['editLocally'] == true;
@@ -115,7 +116,7 @@ class SessionActions {
   String encode() => jsonEncode({
         'auto': autoPip,
         'dock': dock,
-        if (pointerSpeed != 100) 'pointerSpeed': pointerSpeed,
+        if (pointerSpeed != defaultPointerSpeed) 'pointerSpeed': pointerSpeed,
         if (scrollSpeed != 100) 'scrollSpeed': scrollSpeed,
         if (!naturalScroll) 'naturalScroll': false,
         if (editLocally) 'editLocally': true,
@@ -290,14 +291,20 @@ class DictationSheet extends StatefulWidget {
   final bool ios;
   final String? initialDraft;
   final bool focusKeyboard;
+  final FocusNode? focusNode;
   final TextEditingController? controller;
   final Future<void> Function(DraftSubmission)? onSubmit;
+  final VoidCallback? onCollapse;
+  final Widget? remoteKeys;
   const DictationSheet(
       {super.key,
       required this.ios,
       this.initialDraft,
       this.controller,
       this.onSubmit,
+      this.onCollapse,
+      this.remoteKeys,
+      this.focusNode,
       this.focusKeyboard = false});
   @override
   State<DictationSheet> createState() => _DictationState();
@@ -306,8 +313,9 @@ class DictationSheet extends StatefulWidget {
 class _DictationState extends State<DictationSheet>
     with WidgetsBindingObserver {
   late final draft = widget.controller ?? TextEditingController();
+  double _dragOriginY = 0;
   bool listening = false;
-  bool _qwen = false;
+  bool _offline = false;
   Timer? _finalizing;
   int generation = 0;
   String? hint;
@@ -326,15 +334,15 @@ class _DictationState extends State<DictationSheet>
     if (listening) return;
     setState(() {
       listening = true;
-      _qwen = false;
+      _offline = false;
       hint = null;
     });
     final token = ++generation;
     final prefix = draft.text;
     remoteChannel.setMethodCallHandler((call) async {
       if (!mounted || !listening || token != generation) return;
-      if (call.method == 'qwenStarted') {
-        _qwen = true;
+      if (call.method == 'offlineStarted') {
+        _offline = true;
       } else if (call.method == 'partial') {
         final text = prefix + (call.arguments as String);
         draft.value = TextEditingValue(
@@ -378,7 +386,7 @@ class _DictationState extends State<DictationSheet>
 
     setState(() {
       _finalizing = Timer(
-          _qwen
+          _offline
               ? const Duration(seconds: 45)
               : const Duration(milliseconds: 1500),
           interrupted);
@@ -479,13 +487,14 @@ class _DictationState extends State<DictationSheet>
       );
     }
 
-    return Padding(
-      padding: EdgeInsets.only(bottom: inset),
-      child: LayoutBuilder(builder: (context, box) {
-        final compact = box.maxHeight < 205;
-        final inline = widget.onSubmit != null &&
-            box.maxHeight < 110 &&
-            box.maxWidth >= 480;
+    final editor = LayoutBuilder(builder: (context, box) {
+        final landscapeIme = MediaQuery.orientationOf(context) ==
+                Orientation.landscape &&
+            MediaQuery.viewInsetsOf(context).bottom > 0;
+        final inline = box.maxWidth >= 480 &&
+            (landscapeIme || (widget.onSubmit != null && box.maxHeight < 110));
+        final compact = inline || box.maxHeight < 205;
+        final actionWidth = widget.onSubmit == null ? 306.0 : 212.0;
         final fade = inline
             ? 6.0
             : compact
@@ -513,10 +522,11 @@ class _DictationState extends State<DictationSheet>
                         fit: inline ? FlexFit.tight : FlexFit.loose,
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
-                          child: _draftField(context, compact, box.maxHeight),
+                          child: _draftField(context, compact, box.maxHeight,
+                              inline: inline),
                         ),
                       ),
-                      if (hint != null)
+                      if (hint != null && !inline)
                         Padding(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 4),
@@ -525,7 +535,7 @@ class _DictationState extends State<DictationSheet>
                                     fontSize: 13, color: Colors.white70))),
                       SizedBox(height: compact ? 2 : 18),
                       SizedBox(
-                        width: inline ? 212 : null,
+                        width: inline ? actionWidth : null,
                         child: ListenableBuilder(
                           listenable: draft,
                           builder: (context, _) => _voiceActions(context),
@@ -538,27 +548,57 @@ class _DictationState extends State<DictationSheet>
             ),
           ),
         );
-      }),
+      });
+    return Padding(
+      padding: EdgeInsets.only(bottom: inset),
+      child: widget.remoteKeys == null
+          ? editor
+          : LayoutBuilder(builder: (context, bounds) {
+              return Column(mainAxisSize: MainAxisSize.min, children: [
+                Flexible(child: editor),
+                if (bounds.maxHeight >= 104)
+                  ColoredBox(
+                    color: const Color(0xf3080e16),
+                    child: SafeArea(
+                      top: false,
+                      child: IgnorePointer(
+                        ignoring: listening || _submitted,
+                        child: SizedBox(
+                          width: double.infinity,
+                          height: 44,
+                          child: widget.remoteKeys,
+                        ),
+                      ),
+                    ),
+                  ),
+              ]);
+            }),
     );
   }
 
-  Widget _draftField(BuildContext context, bool compact, double height) =>
+  Widget _draftField(BuildContext context, bool compact, double height,
+          {required bool inline}) =>
       TextField(
         controller: draft,
         autofocus: widget.focusKeyboard,
+        focusNode: widget.focusNode,
         textInputAction: TextInputAction.newline,
         canRequestFocus: !listening,
         readOnly: listening || _submitted,
         minLines: 1,
-        maxLines: compact
+        maxLines: height < (inline ? 110 : 205)
             ? 1
-            : height < 310
+            : inline || height < 310
                 ? 2
                 : 5,
         cursorColor: Theme.of(context).colorScheme.primary,
         keyboardAppearance: Brightness.dark,
         style: voiceTextStyle.copyWith(fontSize: compact ? 18 : 21),
-        decoration: InputDecoration.collapsed(
+        decoration: InputDecoration(
+            isCollapsed: true,
+            border: InputBorder.none,
+            errorText: inline ? hint : null,
+            errorMaxLines: 2,
             hintText: listening ? '请说话…' : '用输入法说话，或在这里打字',
             hintStyle: const TextStyle(color: Colors.white70)),
       );
@@ -596,7 +636,7 @@ class _DictationState extends State<DictationSheet>
       ),
     );
 
-    return Row(children: [
+    final actions = Row(children: [
       IconButton(
           tooltip: widget.onSubmit == null ? '取消' : '清空草稿',
           onPressed: _submitted
@@ -643,5 +683,16 @@ class _DictationState extends State<DictationSheet>
                   style:
                       TextStyle(fontSize: 16, fontWeight: FontWeight.w600)))),
     ]);
+    if (widget.onCollapse == null) return actions;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onVerticalDragDown: (d) => _dragOriginY = d.globalPosition.dy,
+      onVerticalDragEnd: (d) {
+        if (d.globalPosition.dy - _dragOriginY >= 32) {
+          widget.onCollapse?.call();
+        }
+      },
+      child: actions,
+    );
   }
 }

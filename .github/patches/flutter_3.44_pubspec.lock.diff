@@ -234,8 +234,8 @@ index 4130a49b5..264f6bde5 100644
      source: sdk
 -    version: "0.0.99"
 +    version: "0.0.0"
-   source_gen:
-     dependency: transitive
+   sherpa_onnx_ios:
+     dependency: "direct main"
      description:
 @@ -1272,18 +1259,18 @@ packages:
      dependency: transitive

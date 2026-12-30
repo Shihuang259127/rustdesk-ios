@@ -97,13 +97,10 @@ class IosShortcut {
 class IosShortcuts {
   static const option = 'ios-keyboard-shortcuts';
   static const defaultDock = ['@keyboard', 'Enter', '@voice', 'Tab', '@more'];
-  static const maxDock = 6;
   // These belong to the local device, independent of the remote OS.
   bool collapsedVoice = false;
   final collapsedPositions = <Orientation, DockPosition>{};
   final _dock = <String, List<String>>{};
-  static const maxPins = 8;
-  static const maxCustom = 16;
   static const _defaults = ['Esc', 'Tab', 'copy', 'paste', 'F1', 'F2'];
   final _layouts = <String, Map<String, Map<String, Offset>>>{};
   final _desktop = <String, Set<String>>{};
@@ -145,8 +142,7 @@ class IosShortcuts {
         if (dock is List) setDock(platform, dock.whereType<String>());
         final pins = entry.value['pins'];
         if (pins is List) {
-          _pins[platform] =
-              pins.whereType<String>().toSet().take(maxPins).toList();
+          _pins[platform] = pins.whereType<String>().toSet().toList();
         }
         final desktop = entry.value['desktop'];
         if (desktop is List) {
@@ -172,7 +168,7 @@ class IosShortcuts {
         final custom = entry.value['mine'];
         if (custom is! List) continue;
         final list = _mine[platform] = [];
-        for (final row in custom.whereType<Map>().take(maxCustom)) {
+        for (final row in custom.whereType<Map>()) {
           final id = row['id'], name = row['name'], chord = row['chord'];
           if (id is! String ||
               !(id.startsWith('custom-') || id.startsWith('legacy-')) ||
@@ -224,9 +220,8 @@ class IosShortcuts {
       List.unmodifiable(_dock[platform] ?? defaultDock);
 
   void setDock(String platform, Iterable<String> ids) {
-    final slots = ids.toSet().take(maxDock).toList();
+    final slots = ids.toSet().toList();
     if (!slots.contains('@more')) {
-      if (slots.length == maxDock) slots.removeLast();
       slots.add('@more');
     }
     _dock[platform] = slots;
@@ -257,7 +252,7 @@ class IosShortcuts {
   }
 
   void setPins(String platform, Iterable<String> ids) {
-    _pins[platform] = ids.toSet().take(maxPins).toList();
+    _pins[platform] = ids.toSet().toList();
   }
 
   static bool _reserved(String platform, Chord chord) =>
@@ -298,13 +293,7 @@ class IosShortcuts {
     }
     final idx =
         from == platform ? list.indexWhere((item) => item.id == id) : -1;
-    if (idx < 0 && list.length >= maxCustom) {
-      return zh ? '最多保存 16 个自定义快捷键' : 'Limit of 16 custom shortcuts reached';
-    }
     final selected = pins(platform).toList();
-    if (pin && !selected.contains(id) && selected.length >= maxPins) {
-      return zh ? '最多固定 8 个快捷键' : 'Limit of 8 pinned shortcuts reached';
-    }
     if (id != null && from != platform) {
       remove(from, id);
       id = null;

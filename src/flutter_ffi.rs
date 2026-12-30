@@ -3288,7 +3288,7 @@ pub fn session_set_common(session_id: SessionID, key: String, value: String) {
             // Keep the original transport pinned through enqueue. Never fall back
             // to typing into the active window or queue on a later connection.
             let round = s.connection_round_state.lock().unwrap();
-            if !round.is_connected() || round.is_round_gt(1) || expected.is_empty()
+            if !round.is_connected() || expected.is_empty()
                 || value.is_empty() || !*s.server_keyboard_enabled.read().unwrap()
                 || get_builtin_option(keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD) == "Y"
             {
@@ -3305,8 +3305,7 @@ pub fn session_set_common(session_id: SessionID, key: String, value: String) {
                 return;
             }
             let mut identity = s.ui_handler.unlock_identity.write().unwrap();
-            if identity.as_deref() == Some(expected) {
-                *identity = None;
+            if identity.as_mut().is_some_and(|id| id.consume(expected)) {
                 let mut msg = Message::new();
                 msg.set_os_login(OSLogin { password: value, ..Default::default() });
                 if let Some(tx) = s.sender.read().unwrap().as_ref() {

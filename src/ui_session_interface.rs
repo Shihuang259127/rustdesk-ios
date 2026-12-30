@@ -391,28 +391,6 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn toggle_option(&self, name: String) {
-        // iOS monitor mode only needs a temporary cursor subscription. Never
-        // persist it or change the peer's input permissions.
-        #[cfg(target_os = "ios")]
-        if matches!(name.as_str(), "ios-monitor-start" | "ios-monitor-stop") {
-            use base::message_proto::option_message::BoolOption;
-            let enabled = name == "ios-monitor-start"
-                || self.get_toggle_option("show-remote-cursor".into())
-                || self.get_toggle_option("view-only".into());
-            let mut option = OptionMessage::new();
-            option.show_remote_cursor = if enabled {
-                BoolOption::Yes
-            } else {
-                BoolOption::No
-            }
-            .into();
-            let mut misc = Misc::new();
-            misc.set_option(option);
-            let mut msg = Message::new();
-            msg.set_misc(misc);
-            self.send(Data::Message(msg));
-            return;
-        }
         let msg = self.lc.write().unwrap().toggle_option(name.clone());
         #[cfg(all(target_os = "windows", not(feature = "flutter")))]
         if name == keys::OPTION_ENABLE_FILE_COPY_PASTE {
@@ -1732,6 +1710,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn set_peer_info(&self, peer_info: &PeerInfo); // flutter
     fn set_displays(&self, displays: &Vec<DisplayInfo>);
     fn set_platform_additions(&self, data: &str);
+    #[cfg(target_os = "ios")]
+    fn set_windows_locked(&self, _locked: bool) {}
     fn on_connected(&self, conn_type: ConnType);
     fn update_privacy_mode(&self);
     fn set_permission(&self, name: &str, value: bool);
@@ -1862,6 +1842,19 @@ impl<T: InvokeUiSession> Interface for Session<T> {
                 return;
             }
             if !self.is_view_camera() {
+                // Subscribe on every login, including reconnects. The server
+                // already excludes the session that moved the pointer.
+                #[cfg(target_os = "ios")]
+                if self.lc.read().unwrap().sync_windows_cursor() {
+                    use base::message_proto::option_message::BoolOption;
+                    let mut option = OptionMessage::new();
+                    option.show_remote_cursor = BoolOption::Yes.into();
+                    let mut misc = Misc::new();
+                    misc.set_option(option);
+                    let mut msg = Message::new();
+                    msg.set_misc(misc);
+                    self.send(Data::Message(msg));
+                }
                 self.try_change_init_resolution(pi.current_display);
                 let p = self.lc.read().unwrap().should_auto_login();
                 if !p.is_empty() {

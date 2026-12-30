@@ -42,12 +42,18 @@ class GestureHelp extends StatefulWidget {
       {Key? key,
       required this.touchMode,
       required this.scrollWithTwoFingers,
+      this.forceTrackpad = false,
+      this.localPinch = false,
+      this.nativeTouch = false,
       required this.onTouchModeChange,
       required this.virtualMouseMode,
       this.inputModel})
       : super(key: key);
   final bool touchMode;
   final bool scrollWithTwoFingers;
+  final bool forceTrackpad;
+  final bool localPinch;
+  final bool nativeTouch;
   final OnTouchModeChange onTouchModeChange;
   final VirtualMouseMode virtualMouseMode;
   final InputModel? inputModel;
@@ -99,7 +105,8 @@ class _GestureHelpState extends State<GestureHelp> {
 
     final size = MediaQuery.of(context).size;
     final space = 12.0;
-    final scroll = widget.scrollWithTwoFingers;
+    final direct = iosLayout && _touchMode && !widget.forceTrackpad;
+    final scroll = widget.scrollWithTwoFingers && !direct;
     final zh = Localizations.localeOf(context).languageCode == 'zh';
     var width = size.width - 2 * space;
     final minWidth = 90;
@@ -111,11 +118,15 @@ class _GestureHelpState extends State<GestureHelp> {
       GestureInfo(
           width,
           GestureIcons.iconGestureFDrag,
-          scroll && zh ? '双指上下左右滑动' : translate("Two-Finger Move"),
+          direct ? (zh ? '双指滑动' : 'Two-finger swipe')
+              : scroll && zh ? '双指上下左右滑动' : translate("Two-Finger Move"),
           scroll
               ? (zh ? '滚动页面' : translate("Mouse Wheel"))
-              : translate("Canvas Move")),
-      if (!scroll)
+              : direct ? (zh ? '平移远程画面' : 'Pan canvas') : translate("Canvas Move")),
+      if (widget.localPinch)
+        GestureInfo(width, GestureIcons.iconGesturePinch,
+            zh ? '双指捏合' : 'Pinch', zh ? '仅缩放本机画面' : 'Zoom local view')
+      else if (!scroll)
         GestureInfo(width, GestureIcons.iconGesturePinch,
             translate("Pinch to Zoom"), translate("Canvas Zoom")),
     ];
@@ -130,11 +141,8 @@ class _GestureHelpState extends State<GestureHelp> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (iosLayout)
-                        SessionSegments(labels: [
-                          translate("Mouse mode"),
-                          translate("Touch mode")
-                        ], selected: _selectedIndex, onChange: changeMode)
+                      if (iosLayout && widget.forceTrackpad)
+                        Text(zh ? '当前使用触控板手势' : 'Trackpad gestures active')
                       else
                         ToggleSwitch(
                           initialLabelIndex: _selectedIndex,
@@ -143,7 +151,7 @@ class _GestureHelpState extends State<GestureHelp> {
                           activeBgColor: [MyTheme.accent],
                           inactiveBgColor: Theme.of(context).hintColor,
                           totalSwitches: 2,
-                          minWidth: 150,
+                          minWidth: iosLayout ? 110 : 150,
                           fontSize: 15,
                           iconSize: 18,
                           labels: [
@@ -174,7 +182,7 @@ class _GestureHelpState extends State<GestureHelp> {
                                 child: Text(translate('Show virtual mouse'))),
                           ]),
                         ),
-                      if (_touchMode && _virtualMouseMode.showVirtualMouse)
+                      if (_touchMode && !widget.forceTrackpad && _virtualMouseMode.showVirtualMouse)
                         Padding(
                           // Indent "Virtual mouse size"
                           padding: const EdgeInsets.only(left: 24.0),
@@ -225,7 +233,7 @@ class _GestureHelpState extends State<GestureHelp> {
                           ),
                         ),
                       if (iosLayout &&
-                          !_touchMode &&
+                          !direct &&
                           _virtualMouseMode.showVirtualMouse)
                         SwitchListTile.adaptive(
                           contentPadding: EdgeInsets.zero,
@@ -236,7 +244,7 @@ class _GestureHelpState extends State<GestureHelp> {
                             setState(() {});
                           },
                         ),
-                      if (!_touchMode && _virtualMouseMode.showVirtualMouse)
+                      if ((!_touchMode || widget.forceTrackpad) && _virtualMouseMode.showVirtualMouse)
                         Transform.translate(
                           offset: const Offset(-10.0, -12.0),
                           child: Padding(
@@ -315,7 +323,42 @@ class _GestureHelpState extends State<GestureHelp> {
                     child: Wrap(
                   spacing: space,
                   runSpacing: iosLayout ? 0 : 2 * space,
-                  children: _touchMode
+                  children: direct && widget.nativeTouch
+                      ? [
+                          GestureInfo(width, GestureIcons.iconMobileTouch,
+                              zh ? 'Windows 原生触控' : 'Windows touch',
+                              zh ? '轻点、长按、拖动' : 'Tap, hold or drag'),
+                          GestureInfo(width, GestureIcons.iconGestureFSwipeRight,
+                              zh ? '单指滑动' : 'Swipe',
+                              zh ? '滚动页面' : 'Scroll page'),
+                          GestureInfo(width, GestureIcons.iconGesturePinch,
+                              zh ? '双指捏合' : 'Pinch',
+                              zh ? '仅缩放本机画面' : 'Zoom local view'),
+                        ]
+                      : iosLayout
+                      ? [
+                          GestureInfo(width, GestureIcons.iconMobileTouch,
+                              zh ? '单指轻点 / 双击' : 'Tap / Double tap',
+                              direct
+                                  ? (zh ? '点击触摸位置' : 'Click where you touch')
+                                  : (zh ? '点击鼠标位置' : 'Click at pointer')),
+                          GestureInfo(width, GestureIcons.iconGestureFSwipeRight,
+                              zh ? '单指滑动' : 'Swipe',
+                              direct
+                                  ? (zh ? '滚动页面' : 'Scroll page')
+                                  : (zh ? '移动鼠标' : 'Move pointer')),
+                          GestureInfo(width, GestureIcons.iconGesturePressHold,
+                              direct
+                                  ? (zh ? '长按后拖动' : 'Hold and drag')
+                                  : (zh ? '双击后拖动' : 'Double tap and drag'),
+                              zh ? '鼠标左键拖拽' : 'Left drag'),
+                          GestureInfo(width, GestureIcons.iconGestureFDrag,
+                              direct ? (zh ? '长按松开' : 'Press and hold')
+                                  : (zh ? '双指轻点' : 'Two-finger tap'),
+                              zh ? '鼠标右键' : 'Right click'),
+                          ...canvasGestures,
+                        ]
+                      : _touchMode
                       ? [
                           GestureInfo(
                               width,

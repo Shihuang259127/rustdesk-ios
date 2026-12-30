@@ -96,7 +96,7 @@ class _PeerCardState extends State<_PeerCard>
         .toList();
     final title = peer.alias.isNotEmpty ? peer.alias : host;
     final list =
-        iosTabletLandscape(context) && peerCardUiType.value == PeerUiType.list;
+        iosSidebarLayout(context) && peerCardUiType.value == PeerUiType.list;
     return gestureDetector(
         child: Material(
             color: iosCard(context),

@@ -6,6 +6,31 @@ import 'package:flutter_hbb/mobile/widgets/ios_shortcuts.dart';
 import 'package:flutter_hbb/mobile/widgets/session_actions.dart';
 
 void main() {
+  testWidgets('watching resets zoom only on display change and keeps lock',
+      (t) async {
+    Future<void> showDisplay(int display) => t.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: SessionViewer(
+              display: display,
+              onExit: () {},
+              child: const ColoredBox(color: Colors.black),
+            ),
+          ),
+        ));
+    await showDisplay(0);
+    final transform = t.widget<InteractiveViewer>(find.byType(InteractiveViewer))
+        .transformationController!;
+    transform.value = Matrix4.diagonal3Values(2, 2, 1);
+    await t.tap(find.byIcon(Icons.lock_open_outlined));
+    await t.pumpAndSettle();
+    await showDisplay(0);
+    expect(transform.value.getMaxScaleOnAxis(), 2);
+    await showDisplay(1);
+    await t.pumpAndSettle();
+    expect(transform.value, Matrix4.identity());
+    expect(find.byIcon(Icons.lock_outlined), findsOneWidget);
+  });
+
   testWidgets('watching zooms and pans locally and never taps the desktop', (t) async {
     var taps = 0, exits = 0;
     const target = Key('desktop');
@@ -271,12 +296,15 @@ void main() {
       home: Center(
         child: SizedBox(
           width: 660,
-          height: 150,
+          height: 210,
           child: CanvasQuickButtons(
             label: 'Lock',
             locked: true,
             onLock: () => pressed.add('lock'),
             onFit: () => pressed.add('fit'),
+            shortcuts: [
+              (id: 'tab', name: 'Tab', hint: 'Tab', onTap: () => pressed.add('tab')),
+            ],
           ),
         ),
       ),
@@ -289,14 +317,20 @@ void main() {
     expect(fitRect.size, lockRect.size);
     expect(fitRect.center.dx, lockRect.center.dx);
     expect(fitRect.overlaps(lockRect), isFalse);
-    expect(
-        find.descendant(
-            of: find.byType(CanvasQuickButtons),
-            matching: find.byType(DecoratedBox)),
+    final tab = find.text('Tab');
+    expect(tester.widget<Icon>(find.byIcon(Icons.fit_screen_outlined)).color,
+        Colors.white);
+    expect(tester.widget<Text>(tab).style!.color, Colors.white);
+    for (final target in [fit, find.bySemanticsLabel('Tab')]) {
+      expect(find.descendant(of: target, matching: find.byType(DecoratedBox)),
+          findsOneWidget);
+    }
+    expect(find.descendant(of: lock, matching: find.byType(DecoratedBox)),
         findsNothing);
+    await tester.tap(tab);
     await tester.tap(fit);
     await tester.tap(lock);
-    expect(pressed, ['fit', 'lock']);
+    expect(pressed, ['tab', 'fit', 'lock']);
   });
 
   testWidgets(

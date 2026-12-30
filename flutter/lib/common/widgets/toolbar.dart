@@ -986,8 +986,12 @@ Future<List<TToggleMenu>> toolbarCursor(
   final pi = ffiModel.pi;
   final sessionId = ffi.sessionId;
 
-  // show remote cursor
-  if (pi.platform != kPeerPlatformAndroid &&
+  // iOS Windows sessions always display the shared host pointer.
+  final sharedCursor = isIOS &&
+      ffi.connType == ConnType.defaultConn &&
+      pi.platform == kPeerPlatformWindows;
+  if (!sharedCursor &&
+      pi.platform != kPeerPlatformAndroid &&
       !ffi.canvasModel.cursorEmbedded &&
       !pi.isWayland) {
     final state = ShowRemoteCursorState.find(id);

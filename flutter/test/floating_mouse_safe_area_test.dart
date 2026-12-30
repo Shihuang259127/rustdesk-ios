@@ -259,6 +259,9 @@ void main() {
         virtualMouseMode: mode,
       )),
     )));
+    expect(find.text('Touch mode'), findsOneWidget);
+    expect(find.text('Mouse mode'), findsOneWidget);
+    expect(find.text('Move pointer'), findsOneWidget);
     expect(mode.showButtons, isFalse);
     await tester.tap(find.text('Show mouse buttons'));
     await tester.pumpAndSettle();
@@ -269,6 +272,13 @@ void main() {
     expect(mode.showVirtualMouse, isTrue);
     expect(mode.showButtons, isFalse);
     expect(_Model().virtualMouseMode.showButtons, isFalse);
+    await tester.tap(find.text('Touch mode'));
+    await tester.pumpAndSettle();
+    expect(find.text('Scroll page'), findsOneWidget);
+    expect(find.text('Move pointer'), findsNothing);
+    await tester.tap(find.text('Mouse mode'));
+    await tester.pumpAndSettle();
+    expect(find.text('Move pointer'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   // https://github.com/rustdesk/rustdesk/issues/17517

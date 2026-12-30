@@ -275,7 +275,7 @@ class _PeersViewState extends State<_PeersView>
                 ? iosLayout
                     ? Obx(() {
                         final view = peerCardUiType.value;
-                        final tablet = iosTabletLandscape(context);
+                        final tablet = iosSidebarLayout(context);
                         final list = tablet && view == PeerUiType.list;
                         final large = tablet && view == PeerUiType.grid;
                         return LayoutBuilder(builder: (context, box) {

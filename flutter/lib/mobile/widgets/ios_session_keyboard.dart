@@ -26,6 +26,7 @@ class IosSessionKeyboard extends StatefulWidget {
     required this.onChord,
     this.onSecureAttention,
     this.beforeShortcut,
+    this.localEditing = false,
     required this.peerPlatform,
     required this.isMac,
     required this.extended,
@@ -45,7 +46,7 @@ class IosSessionKeyboard extends StatefulWidget {
   final ValueChanged<String> onPrompt, onChord;
   final VoidCallback? onSecureAttention, beforeShortcut;
   final String peerPlatform;
-  final bool isMac, extended, pinned;
+  final bool isMac, extended, pinned, localEditing;
   final VoidCallback onPin;
   final IosShortcuts shortcuts;
   final void Function(QuickAction action, int index) onAction;
@@ -490,8 +491,10 @@ class _IosSessionKeyboardState extends State<IosSessionKeyboard> {
     void more() => widget
         .onPanel(shortcuts ? KeyboardPanel.system : KeyboardPanel.shortcuts);
     final byId = {for (final item in items) item.id: item};
-    final buttons = widget.shortcuts
-        .pins(widget.peerPlatform)
+    final buttons = <String>{
+      ...widget.shortcuts.pins(widget.peerPlatform),
+      if (widget.localEditing) ...widget.shortcuts.desktop(widget.peerPlatform),
+    }
         .map((id) => byId[id])
         .whereType<IosShortcut>();
     if (widget.onRight) {
@@ -582,24 +585,8 @@ class _IosSessionKeyboardState extends State<IosSessionKeyboard> {
                               fontSize: 15, fontWeight: FontWeight.w500))))),
           if (system)
             Expanded(
-                child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(children: [
-                      for (final item in buttons)
-                        InkWell(
-                            onTap: () => _execute(item),
-                            splashFactory: NoSplash.splashFactory,
-                            child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                    minWidth: 44, minHeight: 44),
-                                child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 6),
-                                    child: Center(
-                                        child: Text(item.name,
-                                            style: TextStyle(
-                                                color: _ink, fontSize: 14)))))),
-                    ])))
+                child: RemoteShortcutStrip(
+                    buttons: buttons, ink: _ink, execute: _execute))
           else
             Expanded(
                 child: Center(
@@ -700,4 +687,43 @@ class _IosSessionKeyboardState extends State<IosSessionKeyboard> {
               ))),
     );
   }
+}
+
+/// The editor keeps focus while explicit shortcut taps target the computer.
+class RemoteShortcutStrip extends StatelessWidget {
+  const RemoteShortcutStrip({
+    super.key,
+    required this.buttons,
+    required this.ink,
+    required this.execute,
+  });
+
+  final Iterable<IosShortcut> buttons;
+  final Color ink;
+  final ValueChanged<IosShortcut> execute;
+
+  @override
+  Widget build(BuildContext context) => TextFieldTapRegion(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(children: [
+            for (final item in buttons)
+              InkWell(
+                canRequestFocus: false,
+                onTap: () => execute(item),
+                splashFactory: NoSplash.splashFactory,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: Center(
+                      child: Text(item.name,
+                          style: TextStyle(color: ink, fontSize: 14)),
+                    ),
+                  ),
+                ),
+              ),
+          ]),
+        ),
+      );
 }

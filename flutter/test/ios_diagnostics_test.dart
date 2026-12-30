@@ -67,6 +67,46 @@ void main() {
     expect(saved.snapshot(86400800), isEmpty);
   });
 
+  testWidgets('font comparison is manual, retries and logs only the selection',
+      (tester) async {
+    final recorder = _Recorder();
+    IosDiagnostics.current = recorder;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var calls = 0;
+    messenger.setMockMethodCallHandler(IosDiagnostics.channel, (call) async {
+      expect(call.method, 'fontSample');
+      expect(call.arguments, isNull);
+      if (++calls == 1) return null;
+      return base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=');
+    });
+    addTearDown(() {
+      IosDiagnostics.current = null;
+      messenger.setMockMethodCallHandler(IosDiagnostics.channel, null);
+    });
+    await tester.pumpWidget(const MaterialApp(home: DiagnosticsPage()));
+    expect(calls, 0);
+    await tester.tap(find.text('查看字体对照'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重试字体对照'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('RustDesk Windows'), findsOneWidget);
+    expect(find.byType(Image), findsOneWidget);
+    expect(recorder.count, 0);
+    final chip = find.text('仅 Flutter 异常');
+    await tester.ensureVisible(chip);
+    await tester.pumpAndSettle();
+    await tester.tap(chip);
+    await tester.pump(const Duration(seconds: 4));
+    expect(
+        recorder.log
+            .snapshot(DateTime.now().millisecondsSinceEpoch)
+            .single
+            .skip(1),
+        ['fonts', 2, 0]);
+    expect(recorder.uploads, 0);
+  });
+
   testWidgets('no automatic upload or duplicate request, displays receipt',
       (tester) async {
     final recorder = _Recorder();
